@@ -107,13 +107,35 @@ class PickerTests(unittest.TestCase):
     def test_preferences_only_store_supported_scopes(self):
         prefs = self.cli["preferences"]
         self.assertEqual(prefs(), {"default": "pane", "remember": False})
-        prefs("default", "session")
-        prefs("toggle")
+        prefs("prefer", "session")
+        prefs("prefer", "last")
         prefs("last", "rex")
         self.assertEqual(prefs(), {"default": "session", "last": "rex", "remember": True})
-        self.assertEqual(prefs("toggle"), {"default": "session", "remember": False})
+        self.assertEqual(prefs("prefer", "session"), {"default": "session", "remember": False})
         with self.assertRaises(self.cli["Problem"]):
-            prefs("default", "all")
+            prefs("prefer", "all")
+
+    def test_usage_screen_excludes_model_specific_and_extra_limits(self):
+        import datetime
+        reset = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)
+        clock = reset.strftime("%I:%M%p")
+        day = reset.strftime("%b %d")
+        screen = (
+            f"Current session    11% used Resets {clock} (UTC) "
+            f"Current week (all models) 100% used Rese s {day} at {clock} (UTC) "
+            f"Current week (Other model) 99% used Resets {day} at {clock} (UTC) "
+            f"Usage credits 35% used Resets {day} at {clock} (UTC)"
+        )
+        rows = self.cli["claude_windows"](screen.encode())
+        self.assertEqual([(mins, used) for mins, used, _ in rows], [(300, 11), (10080, 100)])
+        self.assertFalse(self.cli["claude_windows"](b"Current week (Other) 35% used"))
+        self.assertFalse(self.cli["claude_windows"](b"Loading usage data"))
+        self.assertFalse(self.cli["claude_windows"](b"Current session 99% used Resets 1pm (Unknown/Zone)"))
+
+    def test_never_opens_usage_in_a_folder_without_saved_trust(self):
+        with patch("subprocess.Popen") as spawn:
+            self.cli["claude_usage"]("default")
+            spawn.assert_not_called()
 
     def test_claude_limit_cache_is_private_and_preserves_existing_status_line(self):
         home = self.default.parent

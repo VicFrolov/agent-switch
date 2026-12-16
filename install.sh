@@ -14,6 +14,7 @@ import tempfile
 
 parser = argparse.ArgumentParser(description="Install the agent picker for zsh and optionally Rex.")
 parser.add_argument("--uninstall", action="store_true", help="Remove the integration and keep all account data")
+parser.add_argument("--compact", action="store_true", help="Use the built-in Rex picker without Swift")
 parser.add_argument("--no-rex", action="store_true", help="Leave Rex alone")
 args = parser.parse_args()
 home = Path.home()
@@ -51,6 +52,7 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "f309e1756e09406c4f5e10c5b4e5de50163da7e7be4a155e0e7106387b113cbb",
         "d924e0e1fb4cf87a179ea5bce9e786ef4fca0068eddb4488246d99aaffa4fd1c",
         "096112a09e94f8b295b0894783718b916436ac5e0c829215a47c3424ca745351",
         "382f55653ac42ca88ec7a1a2f00587285bc6e93b3296ff3d6470b3fa126962e3",
@@ -58,6 +60,7 @@ old = {
     },
     interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
     picker: {
+        "a8c3e332ff6658a62e062730fdbff3c3314a5f15a44ec230826e4bad4d0e7aa5",
         "468bb7dec39d49cbab520fa71e9a906bad4f48700432e75adb1ff371c044a32e",
         "d734de942d85b9b427f425e065e8a3e4487449b3c69f3c63221673b4005c13ec",
         "bdbf0f533a481a5d4de11aa9d2bdc9dfbd45e93c1fa1fd96c19ac6216234a4f8",
@@ -143,6 +146,41 @@ def private_directory(path):
             os.fchmod(fd, 0o700)
     finally:
         os.close(fd)
+
+def plan_panel():
+    panel = interactive.parent / "AgentPanel"
+    stamp = interactive.parent / "panel.sha256"
+    before = read(panel)
+    signature = read(stamp) or b""
+    if before is not None and not signature.endswith(hashlib.sha256(before).hexdigest().encode()):
+        sys.exit(f"{panel} has local changes. Review them before installing or removing.")
+    if args.uninstall or args.compact:
+        plan(panel, None)
+        plan(stamp, None)
+        return
+    source = Path("AgentPanel.swift")
+    version = hashlib.sha256(source.read_bytes()).hexdigest().encode() + b" "
+    if before is not None and signature.startswith(version):
+        return
+    if sys.platform == "darwin" and shutil.which("xcode-select") and subprocess.run(
+        ["xcode-select", "-p"], capture_output=True
+    ).returncode == 0:
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / panel.name
+            build = subprocess.run(["xcrun", "swiftc", str(source), "-o", str(output)], capture_output=True)
+            if build.returncode == 0:
+                binary = output.read_bytes()
+                plan(panel, binary, 0o700)
+                plan(stamp, version + hashlib.sha256(binary).hexdigest().encode())
+                return
+            print(build.stderr.decode(errors="replace"), file=sys.stderr)
+    if before is not None:
+        sys.exit("Could not update the native panel. Use --compact for the built-in picker.")
+    print("Using the built-in Rex picker. Install Apple Command Line Tools for the larger panel.")
+
+
+if use_rex:
+    plan_panel()
 
 link_before = shortcut.is_symlink()
 link_after = not args.uninstall

@@ -39,13 +39,18 @@ local stub = {
       assert(argv[3] == "42" and argv[4] == here)
       data.settings = prefs
     elseif argv[2] == "_settings" then
-      if argv[3] == "toggle" then prefs.remember = not prefs.remember else prefs[argv[3]] = argv[4] end
+      if argv[3] == "prefer" then
+        prefs.remember = argv[4] == "last"
+        if not prefs.remember then prefs.default = argv[4] end
+      else
+        prefs.last = argv[4]
+      end
       data = prefs
     elseif argv[2] == "_scopes" then
       assert(argv[3] == here and argv[4] == "session")
       local row = {place = "Test", source = "default", status = "waiting for idle", child = 9, chat = "chat"}
-      data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row}, stamp = "preview"},
-              rex = {rows = {row, row}, stamp = "preview"}}
+      data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
+              rex = {rows = {row, row, row}, stamp = "preview"}}
     elseif argv[2] == "_panes" then
       local list = rex.json.decode(opts.stdin)
       assert(#list == 1 and list[1].block == other and list[1].pid == 7)
@@ -138,7 +143,7 @@ open(codex, "!")
 assert(command[7] == "codex:default")
 open(claude, "personal", "session", "no")
 assert(questions[2].items[1].id == "pane")
-assert(questions[2].items[2].detail == "1 chat" and questions[2].items[3].detail == "2 chats")
+assert(questions[2].items[2].detail == "2 chats" and questions[2].items[3].detail == "3 chats")
 assert(not command and not split and not paste)
 open(claude, "personal", "session", "yes")
 assert(command[6] == "preview" and not split and not paste)
@@ -146,7 +151,10 @@ claude.idle = false
 open(claude, "personal", "pane")
 assert(command[3] == "pane" and command[6] == "preview")
 claude.idle = true
-open(claude, "settings", "default", "rex", "toggle", "done")
+open(claude, "settings", "rex")
+open(claude, "personal")
+assert(questions[2].items[1].id == "rex")
+open(claude, "settings", "last")
 open(claude, "personal", "session", "yes")
 assert(questions[2].items[1].id == "rex" and prefs.last == "session")
 open(claude, "personal")

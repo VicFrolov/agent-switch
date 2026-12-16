@@ -15,7 +15,7 @@ git clone https://github.com/VicFrolov/agent-switch.git
 cd agent-switch
 ```
 
-Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone.
+Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone. With Apple Command Line Tools, the installer builds the larger panel locally from `AgentPanel.swift`. Use `./install.sh --compact` to keep the smaller Rex command palette. That picker also works without Swift.
 
 Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
 
@@ -43,9 +43,9 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. Review the list and confirm. Scope choices appear when there are matching chats.
+Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. Review the list and confirm. If two options affect identical chats, only the narrower option appears.
 
-Under **Settings…**, choose **Default switch scope** or enable **Remember last scope**. The preferred scope appears first. You still decide where to switch each time.
+The menu at the bottom controls the first option after you choose an account. Leave **This pane** selected for the simplest setup, or pick **My last choice**. This only changes the order. A group always requires confirmation.
 
 From a shell, replace `work` with a saved nickname. Omit `--preview` to review and confirm.
 
@@ -75,21 +75,22 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 ## Account usage
 
-The account picker shows the percentage **used** for each reported plan window and the age of the reading. For example, `5h 30% · 7d 60% used` means 70% of the five-hour allowance and 40% of the weekly allowance remain. These percentages measure account limits. The context window measures a single chat.
+Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in local time. For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
 
-Open **⌘⇧A → Settings… → Account usage** for local reset times. **No reading yet** means there is no current reading for that profile. Expired windows disappear.
+Readings older than five minutes refresh when you open the picker. **Refresh usage** or `cs --usage` checks again. If a reading is unavailable, the picker keeps the last unexpired reading and its age. You can still switch accounts.
 
-- **Claude Code** provides [status line readings](https://code.claude.com/docs/en/statusline#rate-limit-fields) after an API response on supported plans. After upgrading, start or resume each profile through the new launcher and wait for a reply. Older open chats keep their original launcher. A temporary settings file passes the status input through to your existing user status command. Project status line overrides and custom settings files can prevent collection. The switcher leaves your Claude settings untouched.
-- **Codex** refreshes in the background when you open the picker and the cached reading is over five minutes old. Reopen the picker to see new readings. `cs --usage` requests a refresh from the [Codex app server](https://developers.openai.com/codex/app-server/) and shows both agents. If available, Codex also reports lifetime tokens. That total has no fixed conversion to a plan percentage.
+- **Claude** checks the built-in [`/usage` screen](https://code.claude.com/docs/en/commands) in a separate, short-lived [safe-mode CLI](https://code.claude.com/docs/en/cli-reference) for each profile. No model prompt is sent. The check needs a project that profile already trusts in the current directory or a running Claude session. It never accepts trust prompts. It reads the five-hour and all-model weekly limits on supported English screens. A model-specific week or extra credits can have separate limits.
+- New managed Claude sessions also receive [status line readings](https://code.claude.com/docs/en/statusline) after a response on supported plans. A temporary settings file forwards input to your existing status command. Project status line overrides and custom settings files can prevent this. Your Claude settings remain unchanged.
+- **Codex** reports plan limits through its [app server](https://developers.openai.com/codex/app-server/). Hover over the account or use `cs --usage` to see lifetime tokens when available. They have no fixed conversion to a plan percentage.
 
-Usage snapshots stay in the switcher’s private state directory. They contain readings, timestamps and a profile identifier. The meter saves no prompts, transcripts or login tokens.
+Usage snapshots stay in the private state directory. The meter saves no prompts, terminal output, transcripts or login tokens.
 
 ## Terminal commands
 
 ```sh
 cs                           # Pick an agent and profile
 cs list                      # Show local profiles
-cs --usage                   # Show plan limits and refresh Codex
+cs --usage                   # Refresh Claude and Codex plan usage
 cs add personal              # Add a Claude login
 cs add codex:work            # Add a Codex login
 cs login personal            # Retry or refresh Claude login

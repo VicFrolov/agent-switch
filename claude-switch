@@ -13,6 +13,7 @@ import signal
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -21,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -39,7 +40,7 @@ cs add [NICKNAME]          Pick a local nickname, then sign in with Claude
 cs list                    List saved profiles
 cs --switch NAME --scope S Preview and confirm a switch (add --preview to only list)
                            S = tab, session, rex, app or all on this Mac
-cs --usage                 Show plan usage and refresh Codex limits
+cs --usage                 Refresh Claude and Codex plan usage
 cs --status                Show the latest group switch
 cs --cancel                Cancel pending changes from that switch
 cs resume                  Finish a handoff from a pre-existing Rex chat
@@ -430,6 +431,122 @@ def metered_args(name, args):
         Path(tmp.name).unlink(missing_ok=True)
 
 
+def claude_directory(name):
+    # Only inspect /usage in a folder the profile already trusts. Never answer a trust prompt.
+    account = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
+    projects = read_json(account).get("projects") or {}
+    trusted = {Path(path) for path, project in projects.items() if isinstance(project, dict)
+               and project.get("hasTrustDialogAccepted") is True and Path(path).is_absolute()}
+    candidates = [Path.cwd()]
+    for file in (folder(name) / "sessions").glob("*.json"):
+        info = read_json(file)
+        if info.get("entrypoint") == "cli" and info.get("cwd"):
+            candidates.append(Path(info["cwd"]))
+    for path in candidates:
+        for parent in (path, *path.parents):
+            if parent in trusted and parent != HOME and parent.resolve() == parent and parent.is_dir():
+                return parent
+    return None
+
+
+def reset_time(match, now):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(match["zone"])
+    today = datetime.fromtimestamp(now, zone)
+    clock = match["clock"].replace(" ", "").upper()
+    fmt = "%I:%M%p" if ":" in clock else "%I%p"
+    hour = datetime.strptime(clock, fmt).time()
+    if not match["date"]:
+        reset = datetime.combine(today.date(), hour, zone)
+        if reset <= today:
+            reset += timedelta(days=1)
+    else:
+        day = datetime.strptime(match["date"] + " " + str(today.year), "%b %d %Y").date()
+        reset = datetime.combine(day, hour, zone)
+        if reset <= today:
+            reset = reset.replace(year=today.year + 1)
+    return int(reset.timestamp())
+
+
+def claude_windows(output):
+    text = re.sub(r"\x1b\][^\a]*?(?:\a|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]", " ", output.decode(errors="replace"))
+    text = " ".join(text.split())
+    # A model-specific week or extra credits can follow the plan limits.
+    sections = re.split(r"Current (session|week \(all models\)|week \([^)]*\))|What's contributing|Usage credits", text)
+    now = time.time()
+    windows = {}
+    for key, body in zip(sections[1::2], sections[2::2]):
+        mins = {"session": 300, "week (all models)": 10080}.get(key)
+        if not mins:
+            continue
+        found = re.search(r"(?P<percent>\d+(?:\.\d+)?)\s*% used[^%]*?"
+                          r"(?:(?P<date>[A-Za-z]{3} \d{1,2}) at )?(?P<clock>\d{1,2}(?::\d\d)? ?[ap]m)"
+                          r" \((?P<zone>[\w/+_-]+)\)", body, re.IGNORECASE)
+        if found:
+            with contextlib.suppress(ValueError, KeyError, OverflowError):
+                reset = reset_time(found, now)
+                if 0 < reset - now <= (mins + 60) * 60:
+                    windows[mins] = (mins, float(found["percent"]), reset)
+    return list(windows.values())
+
+
+def claude_usage(name):
+    directory = claude_directory(name)
+    if not directory or not CLAUDE.is_file():
+        return
+    env = {key: os.environ[key] for key in ("HOME", "PATH", "USER", "TMPDIR", "LOGNAME", "SHELL")
+           if key in os.environ}
+    env.update(TERM="xterm-256color", LANG="en_US.UTF-8", DISABLE_AUTOUPDATER="1")
+    if name != "default":
+        env["CLAUDE_CONFIG_DIR"] = str(folder(name))
+    master, slave = pty.openpty()
+    with contextlib.ExitStack() as stack:
+        stack.callback(os.close, master)
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 158, 0, 0))
+            process = subprocess.Popen([CLAUDE, "--safe-mode", "--strict-mcp-config", "/usage"],
+                                       stdin=slave, stdout=slave, stderr=slave, cwd=directory, env=env,
+                                       start_new_session=True)
+        finally:
+            os.close(slave)
+        data = bytearray()
+        deadline = time.monotonic() + 10
+        try:
+            while process.poll() is None and time.monotonic() < deadline:
+                if not select.select([master], [], [], .2)[0]:
+                    continue
+                chunk = os.read(master, 65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if b"\x1b[6n" in chunk:
+                    os.write(master, b"\x1b[1;1R")
+                if b"trust this folder" in data or b"load usage data" in data:
+                    return
+                if b"%" in data:
+                    windows = claude_windows(data)
+                    if windows and (len(windows) == 2 or b"credits" in data or b"contributing" in data):
+                        save_usage(name, windows)
+                        return
+            save_usage(name, claude_windows(data))
+        finally:
+            # Close only this disposable CLI. No keystrokes go to a user's terminal.
+            if process.poll() is None:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    os.write(master, b"\x1b")
+                    time.sleep(.15)
+                    os.write(master, b"\x04")
+                    process.wait(timeout=1)
+            if process.poll() is None:
+                process.terminate()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=1)
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
 def codex_usage(name):
     # Use the signed-in CLI's read-only app-server methods. No auth file or transcript access.
     env = codex_env(name)
@@ -487,15 +604,26 @@ def codex_usage(name):
                 process.kill()
 
 
-def refresh_codex():
+def refresh_usage(force=False):
     with (ROOT / "usage.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        for name in codex_names():
+        for name in names() + codex_names():
+            if not force and not needs_refresh(name):
+                continue
             with contextlib.suppress(Problem, OSError, ValueError, TypeError, AttributeError):
-                codex_usage(name)
+                if codex(name):
+                    codex_usage(name)
+                else:
+                    claude_usage(name)
+
+
+def needs_refresh(name):
+    if codex(name) and (not codex_home(name).is_dir() or not shutil.which("codex")):
+        return False
+    return time.time() - read_json(cache_file(name)).get("at", 0) > 300 or not usage(name)
 
 
 def usage(name):
@@ -503,7 +631,7 @@ def usage(name):
     if not data or (not codex(name) and data.get("account") != hashlib.sha256(label(name).encode()).hexdigest()):
         return {}
     now = int(time.time())
-    parts, details = [], []
+    parts, details, meters = [], [], []
     try:
         for mins, used, reset in data.get("windows", []):
             if reset <= now:
@@ -511,7 +639,9 @@ def usage(name):
             period = {300: "5h", 1440: "24h", 10080: "7d"}.get(mins, f"{mins}m")
             amount = str(used).removesuffix(".0")
             parts.append(f"{period} {amount}%")
-            details.append(f"{period} resets " + time.strftime("%a %H:%M", time.localtime(reset)))
+            clock = time.strftime("%a %H:%M", time.localtime(reset))
+            details.append(f"{period} resets " + clock)
+            meters.append({"window": period, "percent": used, "reset": clock})
         if data.get("tokens") is not None:
             details.append(f'{data["tokens"]:,} lifetime tokens')
         if not parts and not details:
@@ -521,7 +651,8 @@ def usage(name):
         if minutes >= 60:
             age = f"{minutes // 60}h ago"
         summary = "  ·  ".join(parts) + " used" if parts else "No limit reported"
-        return {"usage": summary + "  ·  " + age, "details": "  ·  ".join(details)}
+        return {"usage": summary + "  ·  " + age, "details": "  ·  ".join(details),
+                "meters": meters, "age": age, "tokens": data.get("tokens")}
     except (ValueError, TypeError, KeyError, OSError, OverflowError):
         return {}
 
@@ -537,13 +668,13 @@ def preferences(*args):
         if saved.get(field) in SCOPES:
             result[field] = saved[field]
     if args:
-        if args == ("toggle",):
-            result["remember"] = not result["remember"]
-            result.pop("last", None)
-        elif len(args) == 2 and args[0] in ("default", "last") and args[1] in SCOPES:
-            result[args[0]] = args[1]
-            if args[0] == "default":
+        if len(args) == 2 and args[0] == "prefer" and args[1] in (*SCOPES, "last"):
+            result["remember"] = args[1] == "last"
+            if not result["remember"]:
+                result["default"] = args[1]
                 result.pop("last", None)
+        elif len(args) == 2 and args[0] == "last" and args[1] in SCOPES and result["remember"]:
+            result["last"] = args[1]
         else:
             raise Problem("Unknown picker preference.")
         write_json(SETTINGS, result)
@@ -554,16 +685,16 @@ def picker(args):
     pid, block, process = args
     state = inspect_pane(pid, block, [], process)
     state.update(profiles=profiles(), settings=preferences())
+    panel = HOME / ".config/claude-switch/AgentPanel"
+    state["native"] = panel.is_file() and os.access(panel, os.X_OK)
     latest = read_json(BATCH)
     if latest and any(r["status"] in PENDING + ("queued", "requested") for r in latest["rows"]):
         job = batch_status()
         count = sum(r["status"] in PENDING + ("queued", "requested") for r in job["rows"])
         if count:
             state["pending"] = dict(count=count, target=job["target"])
-    if shutil.which("codex") and any(
-        codex_home(n).is_dir() and time.time() - read_json(cache_file(n)).get("at", 0) > 300
-        for n in codex_names()
-    ):
+    state["refreshing"] = any(needs_refresh(n) for n in names() + codex_names())
+    if state["refreshing"] and not state["native"]:
         with contextlib.suppress(OSError):
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_refresh"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1173,8 +1304,10 @@ def main(args):
     elif args[0] == "_meter" and len(args) in (2, 3):
         if args[1] in names():
             claude_meter(args[1], args[2:] == ["pipe"])
-    elif args in (["_refresh"], ["--usage"]):
-        refresh_codex()
+    elif args in (["_refresh"], ["--usage"], ["_meters"], ["_meters", "force"]):
+        refresh_usage(force=args in (["--usage"], ["_meters", "force"]))
+        if args[0] == "_meters":
+            print(json.dumps(profiles()))
         if args == ["--usage"]:
             for item in profiles():
                 print(item["name"], item.get("usage", "Usage unavailable"), item.get("details", ""))

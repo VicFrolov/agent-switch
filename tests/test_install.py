@@ -31,7 +31,7 @@ class InstallTests(unittest.TestCase):
             binary.chmod(0o700)
 
     def run_install(self, *args, success=True, umask=0o022):
-        result = subprocess.run([INSTALL, *args], env=self.env, capture_output=True, text=True, umask=umask)
+        result = subprocess.run([INSTALL, "--compact", *args], env=self.env, capture_output=True, text=True, umask=umask)
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
     def test_fresh_install_keeps_state_private_with_permissive_umask(self):
