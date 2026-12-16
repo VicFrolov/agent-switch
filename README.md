@@ -1,4 +1,4 @@
-# Agent Accounts for Rex and zsh
+# Agent Switch
 
 `cs` is a macOS command-line tool for switching between Claude Code and Codex accounts in the same terminal. Run `cs` to choose a profile. Press **Ctrl+backslash** during a session to switch.
 
@@ -21,17 +21,18 @@ You need macOS, zsh, Git, Python 3.9 or later, and [Claude Code](https://code.cl
 
 **Check before adding a second Claude login.** Each Claude profile can access all the local Claude project histories, memory, settings and tools described below. Only add accounts you trust with that data.
 
-Copy the repository's HTTPS URL from GitHub's **Code** menu. Replace `REPOSITORY_URL` below with that URL. Review the source, then run the installer from the clone.
+Clone the repository and review the installer.
 
 ```sh
-git clone REPOSITORY_URL rex-claude-accounts
-cd rex-claude-accounts
-./install.sh
+git clone https://github.com/VicFrolov/agent-switch.git
+cd agent-switch
 ```
+
+Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone.
 
 Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
 
-The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. Check for existing shell aliases and **⌘⇧A** bindings first. Use `./install.sh --no-rex` for shell-only setup.
+The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. Check for existing shell aliases and **⌘⇧A** bindings first.
 
 The installer stores backups under `~/.local/state/claude-switch/backups`. On install and reinstall it sets the switcher’s state, backup and configuration directories to owner-only access (`0700`). This protects local files from other ordinary macOS users. Claude profiles under the same macOS user still share the data described below.
 
