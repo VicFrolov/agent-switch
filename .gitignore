@@ -1,0 +1,14 @@
+# Only the distributable sources and tests belong in this repository.
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/accounts.lua
+!/claude-switch
+!/interactive.zsh
+!/tests/
+!/tests/two_accounts.py
+!/tests/test_two_accounts.py
+!/tests/test_nicknames.py
+!/tests/picker.lua
+!/tests/test_picker.py

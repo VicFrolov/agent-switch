@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Pane-local Claude Code profiles. A switch restarts only this launcher's child."""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+import termios
+import tty
+import uuid
+
+VERSION = "0.1.0"
+HOME = Path.home()
+DEFAULT = HOME / ".claude"
+ROOT = HOME / ".local/state/claude-switch"
+PROFILES = ROOT / "profiles"
+CLAUDE = HOME / ".local/bin/claude"
+BLOCK = os.getenv("REX_BLOCK", "")
+PROVIDER_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+KEY = b"\x1c"  # Ctrl+backslash
+HELP = """cs                         Pick an account and start Claude here
+cs add [NICKNAME]          Pick a local nickname, then sign in with Claude
+cs list                    List saved profiles
+cs resume                  Finish a handoff from a pre-existing Rex chat
+cs NAME [options]          Start Claude with a profile, e.g. cs personal -r
+cs NAME --resume UUID      Resume that exact local conversation
+cs login NAME              Refresh a saved sign-in
+
+Use a local nickname like Personal or "Work Account" (saved as work-account).
+Enter your email in the Claude sign-in window.
+
+At an idle Claude prompt press Ctrl+\\ to change accounts in this terminal.
+In Rex use Cmd+Shift+A. Switching discards unsent input. The next account
+can see the conversation and files Claude read. Claude may ask to copy the
+chat to a new ID. Some MCP connectors need separate sign-in."""
+
+
+class Problem(Exception):
+    pass
+
+
+def nickname(value):
+    if "@" in value:
+        raise Problem("Use a nickname here. Enter your email at sign-in.")
+    name = "-".join(value.split()).lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_-]*", name):
+        raise Problem("Start with A–Z. Use letters, numbers, spaces, - or _.")
+    if name in ("add", "login", "list", "help", "resume"):
+        raise Problem("That name is a command. Choose another nickname.")
+    return name
+
+
+def folder(name):
+    if name != nickname(name):
+        raise Problem("Use the saved nickname shown by cs list.")
+    return DEFAULT if name == "default" else PROFILES / name
+
+
+def new_nickname(value):
+    name = nickname(value)
+    if name == "default" or os.path.lexists(folder(name)):
+        raise Problem("That nickname is taken. Choose another nickname.")
+    return name
+
+
+def ask_nickname():
+    print("  Choose a local nickname. Claude asks for your email at sign-in.")
+    while True:
+        value = input("  Nickname (e.g. Personal or Work Account, Enter to cancel) › ").strip()
+        if not value:
+            return None
+        try:
+            return new_nickname(value)
+        except Problem as error:
+            print(f"  {error}")
+
+
+def names():
+    return ["default"] + sorted(p.name for p in PROFILES.iterdir() if p.is_dir() and not p.is_symlink())
+
+
+def label(name):
+    path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
+    try:
+        email = json.loads(path.read_text()).get("oauthAccount", {}).get("emailAddress")
+        if email:
+            return "".join(c for c in email if c.isprintable())
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "Sign in with cs login " + name
+
+
+def environment(name):
+    path = folder(name)
+    if name not in names():
+        raise Problem(f"Unknown profile. Run cs add {name} first.")
+    env = os.environ.copy()
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if any(env.get(key) for key in PROVIDER_ENV):
+        raise Problem("A provider environment variable overrides the account. Use a clean shell.")
+    if name != "default":
+        env["CLAUDE_CONFIG_DIR"] = str(path)
+        # Share local work and tooling, never the account file, sessions registry or Keychain.
+        for item in ("projects", "plans", "file-history", "tasks", "skills", "commands", "agents",
+                     "rules", "plugins", "settings.json", "keybindings.json", "CLAUDE.md"):
+            src, dst = DEFAULT / item, path / item
+            if src.exists() and not dst.exists() and not dst.is_symlink():
+                dst.symlink_to(src)
+        if not (path / "projects").samefile(DEFAULT / "projects"):
+            raise Problem(f"Shared projects link missing for {name}. Check {path}.")
+    return env
+
+
+def check_login(name):
+    try:
+        result = subprocess.run([CLAUDE, "auth", "status", "--json"], env=environment(name),
+                                capture_output=True, timeout=8)
+        state = json.loads(result.stdout)
+    except (ValueError, subprocess.TimeoutExpired):
+        raise Problem(f"Could not check {name}. Run cs login {name}.")
+    if result.returncode or not state.get("loggedIn"):
+        raise Problem(f"Sign in first with cs login {name}.")
+    if state.get("authMethod") != "claude.ai":
+        raise Problem("Claude is using a different auth method. Check API or provider settings.")
+
+
+def login(name, new):
+    path = folder(name)
+    if new:
+        if name == "default":
+            raise Problem("The default account is already registered.")
+        path.mkdir(mode=0o700)
+        print("Profiles share local project history, settings, skills and plugins.")
+        print("Only add accounts you trust with this workspace.")
+    print(f"Sign in to {name} in Claude's browser window.", flush=True)
+    if subprocess.call([CLAUDE, "auth", "login"], env=environment(name)):
+        raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
+    check_login(name)
+    print(f"Saved {name}  ·  {label(name)}")
+
+
+def snapshot(name, pid):
+    try:
+        info = json.loads((folder(name) / "sessions" / f"{pid}.json").read_text())
+        if info["pid"] != pid or info["kind"] != "interactive" or info["entrypoint"] != "cli":
+            raise ValueError
+        sid = str(uuid.UUID(info["sessionId"]))
+        return {"id": sid, "idle": info.get("status") == "idle", "pid": pid, "profile": name}
+    except (ValueError, OSError, KeyError, TypeError):
+        raise Problem("Wait for the local Claude prompt to finish starting.")
+
+
+def resume_args(sid):
+    for root in (DEFAULT / "projects").iterdir():
+        file = root / (sid + ".jsonl")
+        if file.is_file() and file.stat().st_size:
+            return ["--resume", sid]
+    return []
+
+
+def address(pid):
+    return str(ROOT / f"{int(pid)}.sock")
+
+
+def pending(block):
+    if not block:
+        raise Problem("Run cs resume in the same Rex pane where you requested the switch.")
+    return ROOT / (hashlib.sha256(block.encode()).hexdigest() + ".json")
+
+
+def handoff():
+    path = pending(BLOCK)
+    if not path.is_file() or time.time() - path.stat().st_mtime > 900:
+        raise Problem("No recent handoff here. Use cs NAME -r to pick the chat.")
+    item = json.loads(path.read_text())
+    sid = str(uuid.UUID(item["id"]))
+    source = folder(item.get("source", "default"))
+    if (source / "sessions" / f"{int(item['pid'])}.json").exists():
+        raise Problem("Exit the original Claude session first.")
+    if not Path(item["cwd"]).samefile(Path.cwd()):
+        raise Problem("Return to the original working directory before running cs resume.")
+    target = item["target"]
+    check_login(target)
+    args = resume_args(sid)
+    if not args:
+        raise Problem("No transcript was saved. Use cs to start a new conversation.")
+    print(f"Resume {sid} on {target}? This shares the chat with that account.")
+    if input("Continue [y/N] ").lower() != "y":
+        return
+    path.unlink()
+    return run(target, args, [])
+
+
+@contextlib.contextmanager
+def control():
+    with socket.socket(socket.AF_UNIX) as server:
+        path = Path(address(os.getpid()))
+        if path.is_socket():
+            path.unlink()
+        server.bind(str(path))
+        server.listen()
+        try:
+            yield server
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def remote(args):
+    # The Rex action supplies the foreground PID and its original block, never a global focus.
+    pid, block, *selection = args
+    profiles = names()
+    details = {"profiles": [{"name": n, "email": label(n)} for n in profiles]}
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(12)
+            client.connect(address(pid))
+            client.sendall(json.dumps([block, *selection]).encode())
+            client.shutdown(socket.SHUT_WR)
+            data = json.load(client.makefile("rb"))
+            if data.get("error"):
+                raise Problem(data["error"])
+            details.update(data)
+    except (ConnectionRefusedError, FileNotFoundError):
+        records = [n for n in profiles if (folder(n) / "sessions" / f"{int(pid)}.json").is_file()]
+        if len(records) > 1:
+            raise Problem("Multiple Claude profiles match this pane. Check /status before switching.")
+        if records:
+            source = records[0]
+            current = snapshot(source, int(pid))
+            details.update(current, unmanaged=True)
+            if selection:
+                expected, sid, target = selection
+                if expected != pid or current["id"] != sid:
+                    raise Problem("Claude changed sessions. Choose again.")
+                prepare(source, int(pid), current, target)
+                path = folder(source) / "sessions" / f"{int(pid)}.json"
+                info = json.loads(path.read_text())
+                if info.get("sessionId") != sid:
+                    raise Problem("Claude changed sessions. Choose again.")
+                pending(block).write_text(json.dumps({
+                    "id": sid, "source": source, "target": target, "pid": pid, "cwd": info["cwd"]
+                }))
+        elif selection:
+            raise Problem("This pane changed. Open the account picker again.")
+    print(json.dumps(details))
+
+
+def request(server, name, pid):
+    conn, _ = server.accept()
+    with conn:
+        conn.settimeout(1)
+        target = None
+        try:
+            block, *selection = json.load(conn.makefile("rb"))
+            if not BLOCK or BLOCK != block:
+                raise Problem("The Rex pane no longer matches.")
+            current = snapshot(name, pid)
+            if selection:
+                expected_pid, sid, target = selection
+                if str(pid) != expected_pid or current["id"] != sid:
+                    raise Problem("Claude changed sessions. Choose again.")
+                prepare(name, pid, current, target)
+            conn.sendall(json.dumps(current).encode())
+            if target:
+                return target, current["id"]
+        except (Problem, ValueError, TypeError, OSError) as error:
+            with contextlib.suppress(OSError):
+                conn.sendall(json.dumps({"error": str(error)}).encode())
+
+
+def prepare(name, pid, current, target):
+    if not current["idle"]:
+        raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
+    if target == name:
+        raise Problem("This account is already active.")
+    check_login(target)
+    if snapshot(name, pid) != current:
+        raise Problem("Claude changed state. Wait for the prompt and try again.")
+
+
+def choose(active=None):
+    items = names()
+    print("\n  Claude accounts\n")
+    for i, name in enumerate(items, 1):
+        title = f"☑︎  {name}  ·  Active" if name == active else f"☐  {name}"
+        print(f"  {i}   {title}   {label(name)}")
+    print("\n  +   Add account")
+    if active:
+        print("\n  Claude may ask to copy this chat and file contents. Unsent text is lost.")
+    while True:
+        value = input("\n  Choose a number, + or Enter to cancel › ").strip()
+        if not value:
+            return None
+        if value == "+":
+            name = ask_nickname()
+            if name:
+                login(name, True)
+                return name
+            continue
+        if value in items:
+            return value
+        if value.isdecimal() and 1 <= int(value) <= len(items):
+            return items[int(value) - 1]
+
+
+def send(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def size(fd):
+    return fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8))
+
+
+@contextlib.contextmanager
+def menu(master, saved):
+    termios.tcsetattr(0, termios.TCSADRAIN, saved)
+    send(1, b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J")
+    try:
+        yield
+    except (KeyboardInterrupt, EOFError):
+        pass
+    except (Problem, OSError) as error:
+        print(f"\n  {error}")
+        with contextlib.suppress(KeyboardInterrupt, EOFError):
+            input("  Enter to return to Claude ")
+    finally:
+        tty.setraw(0)
+        send(1, b"\x1b[H\x1b[2J")
+        # Claude's built-in redraw restores the transcript and any unsent text.
+        send(master, b"\x0c")
+
+
+def interact(server, name, pid, master, saved):
+    target = None
+    while True:
+        ready, _, _ = select.select([master, 0, server], [], [])
+        if master in ready:
+            data = os.read(master, 65536)
+            if not data:
+                return target
+            send(1, data)
+        if 0 in ready:
+            data = os.read(0, 65536)
+            if not data:
+                return None
+            if data != KEY:
+                send(master, data)
+            else:
+                with menu(master, saved):
+                    current = snapshot(name, pid)
+                    if not current["idle"]:
+                        raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
+                    choice = choose(name)
+                    if choice and choice != name:
+                        prepare(name, pid, current, choice)
+                        target = (choice, current["id"])
+        if not target and server in ready:
+            target = request(server, name, pid)
+        if target:
+            # Only signal our own unreaped child. Never type a shell command into a pane.
+            os.kill(pid, signal.SIGTERM)
+            while True:
+                data = os.read(master, 65536)
+                if not data:
+                    return target
+                send(1, data)
+
+
+def run(name, args, keep):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise Problem("Open an interactive terminal to start Claude.")
+    if name != "default":
+        check_login(name)
+    with control() as server:
+        while True:
+            env = environment(name)
+            saved = termios.tcgetattr(0)
+            print(f"Claude  ·  {name}   |   Ctrl+\\  accounts", flush=True)
+            pid, master = pty.fork()
+            if pid == 0:
+                os.execve(CLAUDE, ["claude", *args], env)
+            def resize(*_):
+                fcntl.ioctl(master, termios.TIOCSWINSZ, size(0))
+            old = signal.signal(signal.SIGWINCH, resize)
+            try:
+                resize()
+                tty.setraw(0)
+                switch = interact(server, name, pid, master, saved)
+            finally:
+                signal.signal(signal.SIGWINCH, old)
+                termios.tcsetattr(0, termios.TCSADRAIN, saved)
+                os.close(master)
+                _, status = os.waitpid(pid, 0)
+            if not switch:
+                return os.waitstatus_to_exitcode(status)
+            name, sid = switch
+            args = resume_args(sid) + keep
+            if not args or args[0] != "--resume":
+                print("No saved messages in this chat. Opening a blank prompt.")
+
+
+def parse(args):
+    # Only replay flags with persistent meaning. Never replay a first prompt or fork on switch.
+    keep = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-r", "--resume"):
+            i += 1
+            if i < len(args) and not args[i].startswith("-"):
+                i += 1
+        elif arg in ("-c", "--continue", "--fork-session"):
+            i += 1
+        elif arg in ("--session-id", "-n", "--name") and i + 1 < len(args):
+            i += 2
+        elif arg in ("--model", "--permission-mode", "--effort", "--agent", "--mcp-config",
+                     "--plugin-dir", "--settings", "--add-dir") and i + 1 < len(args):
+            keep.extend(args[i:i+2])
+            i += 2
+        elif arg in ("--strict-mcp-config", "--verbose", "--chrome", "--no-chrome", "--ide", "--brief"):
+            keep.append(arg)
+            i += 1
+        elif i == len(args) - 1 and not arg.startswith("-") and " " in arg:
+            i += 1
+        else:
+            return None
+    return keep
+
+
+def main(args):
+    implicit = args[:1] == ["_claude"]
+    if args == ["--version"]:
+        print(f"claude-switch {VERSION}")
+        return
+    if args in (["-h"], ["help"], ["--help"]):
+        print(HELP)
+        return
+    if implicit:
+        args = args[1:]
+        keep = parse(args)
+        if keep is None or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
+            os.getenv(key) for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "ORCA_PANE_KEY",
+                                      *PROVIDER_ENV)
+        ):
+            os.execv(CLAUDE, ["claude", *args])
+    ROOT.mkdir(parents=True, mode=0o700, exist_ok=True)
+    PROFILES.mkdir(mode=0o700, exist_ok=True)
+    if implicit:
+        return run("default", args, keep)
+    if not args:
+        choice = choose()
+        if choice:
+            return run(choice, [], [])
+    elif args == ["resume"]:
+        return handoff()
+    elif args == ["list"]:
+        for name in names():
+            print(f"{name}   {label(name)}")
+    elif args[0] == "_rex":
+        remote(args[1:])
+    elif args == ["_nickname"]:
+        try:
+            print(json.dumps({"name": new_nickname(sys.stdin.read())}))
+        except Problem as error:
+            print(json.dumps({"error": str(error)}))
+    elif args[0] == "add" and len(args) <= 2:
+        name = new_nickname(args[1]) if len(args) == 2 else ask_nickname()
+        if name:
+            login(name, True)
+    elif args[0] == "login" and len(args) == 2:
+        login(nickname(args[1]), False)
+    elif args[0] in ("add", "login"):
+        print(HELP)
+    else:
+        keep = parse(args[1:])
+        if keep is None:
+            raise Problem("Unsupported launch options. Use cs NAME --resume UUID or plain claude.")
+        return run(nickname(args[0]), args[1:], keep)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Problem, OSError) as error:
+        sys.exit(f"Claude accounts: {error}")
+    except (KeyboardInterrupt, EOFError):
+        sys.exit(130)
