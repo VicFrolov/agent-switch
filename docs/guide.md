@@ -1,0 +1,103 @@
+# Agent Switch guide
+
+[Quick start](../README.md) · [Commands](#terminal-commands) · [What carries over](#what-carries-over) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
+
+## Install
+
+You need macOS, zsh, Git, Python 3.9 or later, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Sign in to Claude and start one regular chat first. To use Codex, install [Codex CLI](https://developers.openai.com/codex/cli/) on your shell PATH and run `codex login`. The shortcut requires Rex. Tested with Rex 1.0.1.
+
+**Check before adding a second Claude login.** Each Claude profile can access all the local Claude project histories, memory, settings and tools described below. Only add accounts you trust with that data.
+
+Clone the repository and review the installer.
+
+```sh
+git clone https://github.com/VicFrolov/agent-switch.git
+cd agent-switch
+```
+
+Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone.
+
+Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
+
+The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. Check for existing shell aliases and **⌘⇧A** bindings first.
+
+The installer stores backups under `~/.local/state/claude-switch/backups`. On install and reinstall it sets the switcher’s state, backup and configuration directories to owner-only access (`0700`). This protects local files from other ordinary macOS users. Claude profiles under the same macOS user still share the data described below.
+
+## First switch
+
+1. Run `cs add personal` or `cs add codex:work` from a shell. In Rex, you can also press **⌘⇧A** and choose **Add Claude account…** or **Add Codex account…** to sign in using a split. Choose a nickname such as `Personal` or `Work Account`. The saved names become `personal` and `work-account`. Use your email in the agent's sign-in flow.
+2. In a shell run `cs default` for Claude or `cs codex:default` for Codex. Once the prompt is idle, check `/status` and `/mcp`.
+3. Press **⌘⇧A** and select a profile. Use **Ctrl+backslash** inside a launcher session outside Rex. Save unsent text before switching.
+4. Type `/model` inside either agent to choose from the models available to that account.
+
+| What you choose | What happens |
+| --- | --- |
+| The checked profile | The picker closes. Your chat keeps running. |
+| Another Claude profile while using Claude | Confirm the switch. Claude restarts in this pane and asks to copy the conversation if needed. |
+| Another agent or a different Codex profile | Choose **Start here after /exit**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
+| **Go to existing chat** | Focus that profile's existing pane in this Rex session. The chat keeps its history and live connections. |
+| **Start in a split** | Open a second pane beside this one and keep both agents running. |
+| A profile from zsh or bash | A shell has no active account. Choose **Paste** at an empty prompt, review the command, and press Return. |
+
+**Already in a chat when you installed?** Older sessions keep their original launcher. For an unmanaged Claude chat, select the destination Claude profile first. If prompted, type `/exit`, then `cs resume` in the same pane and directory within 15 minutes. To change agents from a session without a launcher, exit to the shell and run the command shown in the picker. For example, run `cs codex:default`. A Rex pane launched directly without a shell can close on exit. Use a split in that case.
+
+## Terminal commands
+
+```sh
+cs                           # Pick an agent and profile
+cs list                      # Show local profiles
+cs add personal              # Add a Claude login
+cs add codex:work            # Add a Codex login
+cs login personal            # Retry or refresh Claude login
+cs login codex:work          # Retry or refresh Codex login
+cs personal -r               # Pick a saved Claude chat
+cs codex:work resume         # Pick a saved Codex chat for work
+cs codex:work -m MODEL       # Launch Codex with a specific model ID
+cs personal --model MODEL    # Launch Claude with a specific model ID
+```
+
+In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
+
+## What carries over
+
+- **Claude to Claude** uses the current chat ID. Claude Code 2.1.347 may offer **Copy to … and continue** followed by **Continue**. Only accept if that account can see the chat and the contents of files Claude read. A copy gets a new ID. Resume the latest copy to keep subsequent turns. A blank prompt may start fresh.
+- **Connections** restart with the agent. Local MCP servers can reconnect. OAuth services, workspace trust and account-specific connectors may need approval or sign-in again. Unsent text and running tasks do not transfer.
+- **Claude storage** uses separate sign-in directories. Existing project histories, plans, file history, tasks, skills, commands, agents, rules, plugins, settings, keybindings and CLAUDE.md can be linked back to `~/.claude`. Editing shared files affects both profiles.
+- **Codex storage** uses `~/.codex` for the default and a separate [CODEX_HOME](https://developers.openai.com/codex/config-advanced/) per added profile. Each has its own local chat history, user configuration and login flow. The picker uses profile nicknames. It does not read Codex tokens. Project rules, the working directory, shell environment and machine-level integrations can still be shared.
+- **Changing agents** starts an independent conversation. No transcript, prompt, model flags or MCP session is forwarded between providers. Use the original profile's resume picker when you come back.
+
+## Troubleshooting
+
+- **No checkmark** is normal at a shell. For an already-running Codex CLI, detection matches an open state database to a registered profile. If the match is uncertain, check `/status` and relaunch with `cs`. The picker does not cover web chats, desktop apps or remote hosts.
+- **Shortcut missing** — run `rex config check && rex config reload` and look for **Agent Accounts…** in the command palette. Check shortcut conflicts and reopen your shell.
+- **Hook exited with code 1** — the picker installs no agent hooks. Check the failing command in the agent's hook configuration. If it runs a separate skills manager, check that tool's log and repository access. Keep SSH host verification enabled.
+- **Claude cannot resume** — check the profile, working directory and signed-in account. Use `cs personal -r` to select a saved conversation manually. Detection depends on Claude's local session metadata.
+
+## Uninstall
+
+Run `./install.sh --uninstall` from the source directory and open a fresh shell. It removes the integration while keeping logins and history. Review local edits if the installer reports a conflict. Keep the entire `~/.local/state/claude-switch` directory private, including backups. Never delete files through shared symlinks. Share the Git repository only.
+
+## Testing
+
+From the repository root run the offline checks. They use simulated logins and three local MCP processes. They make no model calls.
+
+```sh
+python3 -B -m unittest discover -s tests -v
+rex config check tests/picker.lua  # Optional if you use the CLI without Rex
+```
+
+For the live round trip use a second Claude account allowed to share your local project history. Replace `personal` with your saved profile name. If adding an account for the first time, use `cs add personal` and finish sign-in in your browser. Use `cs login personal` to retry an interrupted sign-in.
+
+```sh
+python3 tests/two_accounts.py personal --preflight
+python3 tests/two_accounts.py personal
+```
+
+The first command checks for distinct signed-in emails and the shared projects directory. The second runs this copy of the launcher in a fresh directory. It starts a real Claude chat and uses your account quotas. The temporary folder is removed when the test ends. Claude keeps the test transcripts in local history. No existing conversation is selected. The test uses only its own local MCP configuration. Your usual Claude settings and hooks may still run.
+
+1. Review Claude's prompts for the temporary folder and test tool. Wait for the first successful tool call.
+2. Switch to the second account at the idle prompt. Confirm the transfer of this test chat if Claude asks. Type `check`.
+3. After the second success switch back to `default` and type `check` again.
+4. After the third success type `/exit`. Look for the final PASS from the test script. A model reply alone does not count.
+
+Each step requires the original session or a copy linked to it by Claude's transcript metadata, the expected profile directory and a distinct MCP process. Steps two and three require the random code returned only by the previous successful tool call. If interrupted, exit and run the test again with a fresh chat. This test does not check third-party OAuth connectors. Inspect those separately with `/mcp`.

@@ -15,3 +15,6 @@
 !/install.sh
 !/tests/test_agents.py
 !/tests/test_install.py
+!/docs/
+!/docs/guide.md
+!/docs/agent-switch.gif
