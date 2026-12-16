@@ -12,3 +12,6 @@
 !/tests/test_nicknames.py
 !/tests/picker.lua
 !/tests/test_picker.py
+!/install.sh
+!/tests/test_agents.py
+!/tests/test_install.py

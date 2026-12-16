@@ -1,0 +1,75 @@
+"""Install in a temporary home. Never reload the real Rex configuration."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+INSTALL = Path(__file__).resolve().parents[1] / "install.sh"
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="picker install ")
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.bin = self.home / ".local/bin"
+        self.init = self.home / ".config/rex/init.lua"
+        self.zsh = self.home / ".zshrc"
+        self.init.parent.mkdir(parents=True)
+        self.init.write_text("-- My bindings\n")
+        self.zsh.write_text("export TEST_PICKER=1\n")
+        self.bin.mkdir(parents=True)
+        (self.home / ".claude/projects").mkdir(parents=True)
+        self.env = dict(HOME=str(self.home), PATH=str(self.bin) + os.pathsep + str(Path(sys.executable).parent) + ":/bin:/usr/bin")
+        for name in ("rex", "claude", "codex"):
+            binary = self.bin / name
+            binary.write_text('#!/bin/sh\nexit 0\n')
+            binary.chmod(0o700)
+
+    def run_install(self, *args, success=True):
+        result = subprocess.run([INSTALL, *args], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_repeat_install_and_uninstall_preserve_config_and_logins(self):
+        self.run_install()
+        self.run_install()
+        self.assertEqual(self.init.read_text().count("accounts.lua"), 1)
+        self.assertEqual(self.zsh.read_text().count("interactive.zsh"), 1)
+        self.assertTrue((self.bin / "cs").is_symlink())
+        subprocess.run([self.bin / "cs", "--version"], env=self.env, check=True, capture_output=True)
+        profile = self.home / ".local/state/claude-switch/codex/second"
+        profile.mkdir(parents=True)
+        self.run_install("--uninstall")
+        self.run_install("--uninstall")
+        self.assertTrue(profile.is_dir())
+        self.assertFalse((self.bin / "cs").is_symlink())
+        self.assertFalse((self.bin / "claude-switch").exists())
+        self.assertEqual(self.init.read_text(), "-- My bindings\n")
+        self.assertEqual(self.zsh.read_text(), "export TEST_PICKER=1\n")
+
+    def test_roll_back_on_invalid_rex_config(self):
+        (self.bin / "rex").write_text("#!/bin/sh\nexit 1\n")
+        self.run_install(success=False)
+        self.assertFalse((self.bin / "cs").is_symlink())
+        self.assertFalse((self.bin / "claude-switch").exists())
+        self.assertEqual(self.init.read_text(), "-- My bindings\n")
+        self.assertEqual(self.zsh.read_text(), "export TEST_PICKER=1\n")
+
+    def test_conflict_and_manual_edit(self):
+        shortcut = self.bin / "cs"
+        shortcut.write_text("mine")
+        self.run_install(success=False)
+        self.assertEqual(shortcut.read_text(), "mine")
+        shortcut.unlink()
+        self.run_install("--no-rex")
+        self.assertEqual(self.init.read_text(), "-- My bindings\n")
+        cli = self.bin / "claude-switch"
+        cli.write_text("local changes")
+        self.run_install("--uninstall", success=False)
+        self.assertEqual(cli.read_text(), "local changes")
+
+
+if __name__ == "__main__":
+    unittest.main()

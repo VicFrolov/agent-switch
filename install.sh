@@ -1,0 +1,154 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+exec python3 - "$@" <<'PY'
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+parser = argparse.ArgumentParser(description="Install the agent picker for zsh and optionally Rex.")
+parser.add_argument("--uninstall", action="store_true", help="Remove the integration and keep all account data")
+parser.add_argument("--no-rex", action="store_true", help="Leave Rex alone")
+args = parser.parse_args()
+home = Path.home()
+bin_dir = home / ".local/bin"
+config = home / ".config"
+zsh = home / ".zshrc"
+init = config / "rex/init.lua"
+shortcut = bin_dir / "cs"
+launcher = bin_dir / "claude-switch"
+interactive = config / "claude-switch/interactive.zsh"
+picker = config / "rex/accounts.lua"
+use_rex = not args.no_rex and (shutil.which("rex") or args.uninstall)
+if sys.version_info < (3, 9):
+    sys.exit("Python 3.9 or later is required.")
+if not args.uninstall and not os.access(bin_dir / "claude", os.X_OK):
+    sys.exit("Install Claude Code at ~/.local/bin/claude first.")
+if not args.uninstall and not (home / ".claude/projects").is_dir():
+    sys.exit("Sign in and start one regular Claude chat first.")
+if shortcut.is_symlink():
+    if shortcut.resolve() != launcher.resolve():
+        sys.exit(f"Another shortcut already uses {shortcut}.")
+elif shortcut.exists():
+    sys.exit(f"Another program already uses {shortcut}.")
+elif not args.uninstall and shutil.which("cs"):
+    sys.exit("The cs command is already on PATH. Resolve the name conflict first.")
+
+# Known files from the original manual installation.
+old = {
+    launcher: "382f55653ac42ca88ec7a1a2f00587285bc6e93b3296ff3d6470b3fa126962e3",
+    interactive: "fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214",
+    picker: "bdbf0f533a481a5d4de11aa9d2bdc9dfbd45e93c1fa1fd96c19ac6216234a4f8",
+}
+changes = {}
+def read(path):
+    if path.is_symlink():
+        sys.exit(f"Refusing to replace symlink {path}.")
+    return path.read_bytes() if path.exists() else None
+
+def plan(path, value, mode=0o600):
+    before = read(path)
+    if before != value:
+        if before is not None:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        changes[path] = (before, value, mode)
+
+for dst in (launcher, interactive, picker) if use_rex else (launcher, interactive):
+    current = read(dst)
+    source = Path(dst.name).read_bytes()
+    if current is not None and current != source and hashlib.sha256(current).hexdigest() != old[dst]:
+        sys.exit(f"{dst} has local changes. Review them before installing or removing.")
+    plan(dst, None if args.uninstall else source, 0o700 if dst == launcher else 0o600)
+
+def configure(path, prefix, line):
+    current = read(path) or b""
+    start = prefix + " >>> rex-claude-accounts >>>\n"
+    end = prefix + " <<< rex-claude-accounts <<<\n"
+    text = current.decode()
+    body = line + "\n"
+    if path == zsh:
+        body = '[[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"\n' + body
+        marker = '# Claude account picker for interactive sessions.'
+        if marker in text:
+            first = text.index(marker)
+            last = text.find("\nfi\n", first) + 4
+            if hashlib.sha256(text[first:last].encode()).hexdigest() != old[interactive]:
+                sys.exit("Review the existing Claude wrapper in .zshrc first.")
+            text = text[:first] + text[last:]
+    block = start + body + end
+    if start in text or end in text:
+        if text.count(block) != 1 or text.count(start) != 1 or text.count(end) != 1:
+            sys.exit(f"Review the edited agent picker section in {path}.")
+        if args.uninstall:
+            text = text.replace(block, "")
+    elif line in text.splitlines():
+        text = text.replace(line, "" if args.uninstall else block.rstrip("\n"))
+    elif not args.uninstall:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += block
+    if text.encode() != current:
+        plan(path, text.encode())
+
+configure(zsh, "#", 'source "$HOME/.config/claude-switch/interactive.zsh"')
+if use_rex:
+    configure(init, "--", 'dofile(os.getenv("HOME") .. "/.config/rex/accounts.lua")')
+elif args.uninstall and picker.exists():
+    sys.exit("Run without --no-rex to remove the existing Rex integration too.")
+
+def write(path, data, mode):
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(data)
+    os.chmod(tmp.name, mode)
+    os.replace(tmp.name, path)
+
+link_before = shortcut.is_symlink()
+link_after = not args.uninstall
+if not changes and link_before == link_after:
+    sys.exit(0)
+backups = home / ".local/state/claude-switch/backups"
+backups.mkdir(parents=True, exist_ok=True, mode=0o700)
+backup = Path(tempfile.mkdtemp(prefix="install-", dir=backups))
+print(f"Backup at {backup}", flush=True)
+for path, (before, _, _) in changes.items():
+    if before is not None:
+        shutil.copy2(path, backup / path.name)
+applied = []
+try:
+    for path, (before, after, mode) in changes.items():
+        if read(path) != before:
+            sys.exit(f"{path} changed during installation.")
+        write(path, after, mode)
+        applied.append(path)
+    if link_after and not link_before:
+        shortcut.symlink_to("claude-switch")
+    elif link_before and not link_after:
+        shortcut.unlink()
+    if zsh in changes:
+        subprocess.run(["/bin/zsh", "-n", zsh], check=True)
+    if use_rex and shutil.which("rex") and init.exists():
+        subprocess.run(["rex", "config", "check", init], check=True, stdout=subprocess.DEVNULL)
+except BaseException:
+    for path in reversed(applied):
+        before, _, mode = changes[path]
+        write(path, before, mode)
+    if link_before and not shortcut.is_symlink():
+        shortcut.symlink_to("claude-switch")
+    elif not link_before and shortcut.is_symlink():
+        shortcut.unlink()
+    raise
+if use_rex and shutil.which("rex") and subprocess.call(["rex", "config", "reload"]):
+    print("Open Rex and run rex config reload to activate the change.")
+print("Removed. Your accounts and chats are untouched." if args.uninstall else
+      "Installed. Open a new shell and run cs list. Use cs to start an agent.")
+PY

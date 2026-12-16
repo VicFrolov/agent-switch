@@ -1,0 +1,143 @@
+"""Exercise real PTYs and control messages with two disposable agent executables."""
+import json
+import os
+from pathlib import Path
+import pty
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "claude-switch"
+PROVIDER = '''#!/usr/bin/env python3
+import json, os, sys, uuid
+from pathlib import Path
+home = Path.home()
+if sys.argv[1:2] == ["auth"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    sys.exit()
+codex = Path(sys.argv[0]).name == "codex"
+path = Path(os.environ["CODEX_HOME"]) if codex else Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
+if not codex:
+    sid = sys.argv[2] if sys.argv[1:2] == ["--resume"] else str(uuid.uuid4())
+    (path / "sessions").mkdir(exist_ok=True)
+    (path / "projects/test").mkdir(exist_ok=True)
+    (path / "projects/test" / (sid + ".jsonl")).write_text("{}")
+    record = dict(pid=os.getpid(), kind="interactive", entrypoint="cli", status="idle", sessionId=sid)
+    (path / "sessions" / (str(os.getpid()) + ".json")).write_text(json.dumps(record))
+with (home / "launches").open("a") as log:
+    print(json.dumps([str(path.relative_to(home)), sys.argv[1:]]), file=log)
+if sys.argv[1:2] == ["login"]:
+    sys.exit()
+sys.exit(0 if input() == "/exit" else 1)
+'''
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name).resolve()
+        binary = self.home / ".local/bin"
+        binary.mkdir(parents=True)
+        (self.home / ".claude/projects").mkdir(parents=True)
+        (self.home / ".local/state/claude-switch/profiles/work").mkdir(parents=True)
+        for name in ("claude", "codex"):
+            path = binary / name
+            path.write_text(PROVIDER)
+            path.chmod(0o700)
+        self.env = dict(PATH=str(binary) + os.pathsep + os.environ["PATH"],
+                        HOME=str(self.home), REX_BLOCK="test", TERM="xterm")
+
+    def invoke(self, *args, check=True):
+        return subprocess.run([sys.executable, CLI, *args], env=self.env, text=True,
+                              capture_output=True, check=check, timeout=5)
+
+    def launch(self, *args):
+        self.master, slave = pty.openpty()
+        self.addCleanup(os.close, self.master)
+        self.agent = subprocess.Popen([sys.executable, CLI, *args], env=self.env,
+                                      stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True)
+        os.close(slave)
+        self.addCleanup(self.agent.stderr.close)
+        def drain():
+            try:
+                while os.read(self.master, 4096):
+                    pass
+            except OSError:
+                pass
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        self.addCleanup(reader.join, 2)
+        self.addCleanup(self.close)
+
+    def close(self):
+        if self.agent.poll() is None:
+            os.write(self.master, b"/exit\n")
+            try:
+                self.agent.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.agent.terminate()
+                self.agent.wait(timeout=2)
+
+    def query(self, *args, block="test", check=True):
+        result = self.invoke("_rex", str(self.agent.pid), block, *args, check=check)
+        return json.loads(result.stdout) if result.returncode == 0 else {}
+
+    def wait_profile(self, name, launches):
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            if self.agent.poll() is not None:
+                self.fail(self.agent.stderr.read().decode(errors="replace"))
+            state = self.query(check=False)
+            path = self.home / "launches"
+            if path.exists() and len(path.read_text().splitlines()) == launches and state.get("profile") == name:
+                return state
+            time.sleep(.04)
+        self.fail(f"{name} did not start, launcher exit {self.agent.poll()}")
+
+    def test_switch_then_queue_cancel_and_cross_agents(self):
+        self.launch("default", "--model", "claude-test")
+        first = self.wait_profile("default", 1)
+        self.assertFalse(self.query("next", str(first["pid"]), "codex:default", block="wrong", check=False))
+        self.query(str(first["pid"]), first["id"], "work")
+        second = self.wait_profile("work", 2)
+        self.assertEqual(first["id"], second["id"])
+        pid = str(second["pid"])
+        self.assertFalse(self.query("next", "0", "codex:default", check=False))
+        self.assertFalse(self.query("next", pid, "codex:unknown", check=False))
+        self.assertEqual(self.query("next", pid, "codex:default")["queued"], "codex:default")
+        self.assertNotIn("queued", self.query("next", pid, "work"))
+        self.query("next", pid, "codex:default")
+        self.assertEqual(self.query()["pid"], second["pid"])
+        os.write(self.master, b"/exit\n")
+        third = self.wait_profile("codex:default", 3)
+        self.query("next", str(third["pid"]), "default")
+        os.write(self.master, b"/exit\n")
+        fourth = self.wait_profile("default", 4)
+        self.assertNotEqual(fourth["id"], first["id"])
+        launches = [json.loads(line) for line in (self.home / "launches").read_text().splitlines()]
+        self.assertEqual(launches[1][1], ["--resume", first["id"], "--model", "claude-test"])
+        self.assertEqual(launches[2:], [[".codex", []], [".claude", []]])
+
+    def test_codex_homes_and_failed_exit(self):
+        self.invoke("add", "codex:work")
+        self.assertNotEqual(self.invoke("add", "codex:work", check=False).returncode, 0)
+        self.assertNotEqual(self.invoke("add", "codex:../outside", check=False).returncode, 0)
+        self.launch("codex:work", "resume")
+        state = self.wait_profile("codex:work", 2)
+        self.query("next", str(state["pid"]), "codex:default")
+        os.write(self.master, b"/exit\n")
+        new = self.wait_profile("codex:default", 3)
+        self.query("next", str(new["pid"]), "default")
+        os.write(self.master, b"error\n")
+        self.assertEqual(self.agent.wait(timeout=5), 1)
+        launches = [json.loads(line) for line in (self.home / "launches").read_text().splitlines()]
+        self.assertEqual(launches, [[".local/state/claude-switch/codex/work", ["login"]],
+                                    [".local/state/claude-switch/codex/work", ["resume"]], [".codex", []]])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,6 +27,11 @@ class NicknameTests(unittest.TestCase):
                                 ("Team_One-2", "team_one-2")]:
             self.assertEqual(json.loads(self.invoke("_nickname", value)), {"name": expected})
 
+    def test_codex_uses_an_independent_nickname(self):
+        result = subprocess.run([sys.executable, CLI, "_nickname", "codex"], env=self.env, text=True,
+                                input="Team Account", capture_output=True, timeout=5, check=True)
+        self.assertEqual(json.loads(result.stdout), {"name": "codex:team-account"})
+
     def test_retry_messages(self):
         for value, reason in [("", "Start"), ("../bad", "Start"), ("1", "Start"),
                               ("a@example.org", "email"), ("LOGIN", "command"),

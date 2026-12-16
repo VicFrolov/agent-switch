@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pane-local Claude Code profiles. A switch restarts only this launcher's child."""
+"""Pane-local Claude Code and Codex profiles."""
 import contextlib
 import fcntl
 import hashlib
@@ -10,6 +10,7 @@ import pty
 import re
 import select
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,31 +19,36 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
 PROFILES = ROOT / "profiles"
+CODEX_PROFILES = ROOT / "codex"
 CLAUDE = HOME / ".local/bin/claude"
 BLOCK = os.getenv("REX_BLOCK", "")
 PROVIDER_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 KEY = b"\x1c"  # Ctrl+backslash
-HELP = """cs                         Pick an account and start Claude here
+HELP = """cs                         Pick a Claude or Codex profile here
 cs add [NICKNAME]          Pick a local nickname, then sign in with Claude
 cs list                    List saved profiles
 cs resume                  Finish a handoff from a pre-existing Rex chat
 cs NAME [options]          Start Claude with a profile, e.g. cs personal -r
+cs codex:default           Start Codex with your regular Codex home
+cs add codex:NAME          Sign in to a separate Codex home
+cs codex:NAME resume       Choose a saved chat in that Codex home
 cs NAME --resume UUID      Resume that exact local conversation
 cs login NAME              Refresh a saved sign-in
 
 Use a local nickname like Personal or "Work Account" (saved as work-account).
 Enter your email in the Claude sign-in window.
 
-At an idle Claude prompt press Ctrl+\\ to change accounts in this terminal.
-In Rex use Cmd+Shift+A. Switching discards unsent input. The next account
-can see the conversation and files Claude read. Claude may ask to copy the
-chat to a new ID. Some MCP connectors need separate sign-in."""
+At an idle agent prompt press Ctrl+\\ to change accounts in this terminal.
+In Rex use Cmd+Shift+A. Use /model in either agent. Changing agent starts
+a separate conversation after /exit. Switching Claude accounts discards
+unsent input. The next Claude account can see the conversation and files
+Claude read. Claude may ask to copy the chat to a new ID. Some MCP connectors need separate sign-in."""
 
 
 class Problem(Exception):
@@ -66,9 +72,67 @@ def folder(name):
     return DEFAULT if name == "default" else PROFILES / name
 
 
-def new_nickname(value):
+def codex(name):
+    return name.startswith("codex:")
+
+
+def codex_home(name):
+    key = name.removeprefix("codex:")
+    if not codex(name) or key != nickname(key):
+        raise Problem("Use codex: followed by the saved nickname.")
+    return HOME / ".codex" if key == "default" else CODEX_PROFILES / key
+
+
+def saved_profiles(root):
+    if not root.exists():
+        return []
+    return sorted(p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink()
+                  and re.fullmatch(r"[a-z][a-z0-9_-]*", p.name) and p.name != "default")
+
+
+def codex_names():
+    return ["codex:default"] + ["codex:" + name for name in saved_profiles(CODEX_PROFILES)]
+
+
+def codex_env(name):
+    if name not in codex_names():
+        raise Problem(f"Unknown profile. Run cs add {name} first.")
+    if not shutil.which("codex"):
+        raise Problem("Codex is missing from PATH. Install Codex CLI and open a new shell.")
+    return dict(os.environ, CODEX_HOME=str(codex_home(name)))
+
+
+def codex_login(name, new):
+    path = codex_home(name)
+    if new:
+        if name == "codex:default" or os.path.lexists(path):
+            raise Problem("That Codex nickname is taken.")
+        path.mkdir(mode=0o700)
+    if subprocess.call(["codex", "login"], env=codex_env(name)):
+        raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
+
+
+def detect_codex(pid):
+    # Match an open Codex state database without opening auth files or reading process environments.
+    try:
+        files = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(int(pid)), "-Fn"],
+                               capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    homes = {Path(line[1:]).parent for line in files.stdout.splitlines()
+             if line.startswith("n/") and re.fullmatch(r"(logs|state)_[0-9]+[.]sqlite", Path(line).name)}
+    found = [name for name in codex_names() if codex_home(name).resolve() in homes]
+    return found[0] if len(found) == 1 else None
+
+
+def new_nickname(value, agent="claude"):
     name = nickname(value)
-    if name == "default" or os.path.lexists(folder(name)):
+    if agent == "codex":
+        name = "codex:" + name
+        path = codex_home(name)
+    else:
+        path = folder(name)
+    if name in ("default", "codex:default") or os.path.lexists(path):
         raise Problem("That nickname is taken. Choose another nickname.")
     return name
 
@@ -86,10 +150,12 @@ def ask_nickname():
 
 
 def names():
-    return ["default"] + sorted(p.name for p in PROFILES.iterdir() if p.is_dir() and not p.is_symlink())
+    return ["default"] + saved_profiles(PROFILES)
 
 
 def label(name):
+    if codex(name):
+        return "Codex · " + name.removeprefix("codex:")
     path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
     try:
         email = json.loads(path.read_text()).get("oauthAccount", {}).get("emailAddress")
@@ -215,14 +281,13 @@ def control():
             path.unlink(missing_ok=True)
 
 
-def remote(args):
+def inspect_pane(pid, block, selection, process="", timeout=12):
     # The Rex action supplies the foreground PID and its original block, never a global focus.
-    pid, block, *selection = args
     profiles = names()
-    details = {"profiles": [{"name": n, "email": label(n)} for n in profiles]}
+    details = {}
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(12)
+            client.settimeout(timeout)
             client.connect(address(pid))
             client.sendall(json.dumps([block, *selection]).encode())
             client.shutdown(socket.SHUT_WR)
@@ -231,6 +296,8 @@ def remote(args):
                 raise Problem(data["error"])
             details.update(data)
     except (ConnectionRefusedError, FileNotFoundError):
+        if process == "codex" and not selection:
+            return {"profile": detect_codex(pid), "agent": "codex", "unmanaged": True}
         records = [n for n in profiles if (folder(n) / "sessions" / f"{int(pid)}.json").is_file()]
         if len(records) > 1:
             raise Problem("Multiple Claude profiles match this pane. Check /status before switching.")
@@ -252,10 +319,33 @@ def remote(args):
                 }))
         elif selection:
             raise Problem("This pane changed. Open the account picker again.")
+    return details
+
+
+def remote(args):
+    pid, block, *selection = args
+    process = ""
+    if len(selection) == 2 and selection[0] == "inspect":
+        process = selection[1]
+        selection = []
+    details = inspect_pane(pid, block, selection, process)
+    details["profiles"] = [{"name": n, "email": label(n)} for n in names() + codex_names()]
     print(json.dumps(details))
 
 
-def request(server, name, pid):
+def open_panes():
+    matches = {}
+    for item in json.load(sys.stdin):
+        try:
+            state = inspect_pane(str(item["pid"]), item["block"], [], item["process"], timeout=.3)
+            if state.get("profile"):
+                matches[item["block"]] = state["profile"]
+        except (Problem, OSError, ValueError):
+            continue
+    print(json.dumps(matches))
+
+
+def request(server, name, pid, queued):
     conn, _ = server.accept()
     with conn:
         conn.settimeout(1)
@@ -264,13 +354,32 @@ def request(server, name, pid):
             block, *selection = json.load(conn.makefile("rb"))
             if not BLOCK or BLOCK != block:
                 raise Problem("The Rex pane no longer matches.")
-            current = snapshot(name, pid)
-            if selection:
+            if codex(name):
+                current = {"profile": name, "agent": "codex", "pid": pid}
+            else:
+                current = snapshot(name, pid)
+            pending_choice = queued
+            if len(selection) == 3 and selection[0] == "next":
+                _, expected_pid, choice = selection
+                if str(pid) != expected_pid or choice not in names() + codex_names():
+                    raise Problem("This pane changed. Choose again.")
+                if choice != name and not (codex(name) or codex(choice)):
+                    raise Problem("Use the Claude account switch.")
+                if choice != name and codex(choice):
+                    codex_env(choice)
+                pending_choice = [] if choice == name else [choice]
+            elif selection:
+                if codex(name):
+                    raise Problem("Exit Codex before changing agents.")
                 expected_pid, sid, target = selection
                 if str(pid) != expected_pid or current["id"] != sid:
                     raise Problem("Claude changed sessions. Choose again.")
                 prepare(name, pid, current, target)
+            current["can_queue"] = True
+            if pending_choice:
+                current["queued"] = pending_choice[0]
             conn.sendall(json.dumps(current).encode())
+            queued[:] = pending_choice
             if target:
                 return target, current["id"]
         except (Problem, ValueError, TypeError, OSError) as error:
@@ -289,13 +398,14 @@ def prepare(name, pid, current, target):
 
 
 def choose(active=None):
-    items = names()
-    print("\n  Claude accounts\n")
+    items = names() + codex_names()
+    print("\n  Agent accounts\n")
     for i, name in enumerate(items, 1):
-        title = f"☑︎  {name}  ·  Active" if name == active else f"☐  {name}"
-        print(f"  {i}   {title}   {label(name)}")
-    print("\n  +   Add account")
-    if active:
+        title = f"☑︎  {name}  ·  Active" if name == active else (f"☐  {name}" if active else name)
+        detail = "" if codex(name) else label(name)
+        print(f"  {i}   {title}   {detail}")
+    print("\n  +   Add Claude account     Run cs add codex:NAME to add Codex")
+    if active and not codex(active):
         print("\n  Claude may ask to copy this chat and file contents. Unsent text is lost.")
     while True:
         value = input("\n  Choose a number, + or Enter to cancel › ").strip()
@@ -343,12 +453,13 @@ def menu(master, saved):
 
 def interact(server, name, pid, master, saved):
     target = None
+    queued = []
     while True:
         ready, _, _ = select.select([master, 0, server], [], [])
         if master in ready:
             data = os.read(master, 65536)
             if not data:
-                return target
+                return (queued[0], None) if queued else target
             send(1, data)
         if 0 in ready:
             data = os.read(0, 65536)
@@ -358,15 +469,19 @@ def interact(server, name, pid, master, saved):
                 send(master, data)
             else:
                 with menu(master, saved):
-                    current = snapshot(name, pid)
-                    if not current["idle"]:
+                    current = None if codex(name) else snapshot(name, pid)
+                    if current and not current["idle"]:
                         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
                     choice = choose(name)
-                    if choice and choice != name:
+                    if choice and (codex(name) or codex(choice) or choice == name):
+                        queued[:] = [] if choice == name else [choice]
+                        if queued:
+                            input(f"  Press Enter, then /exit to start {choice} here. No chat is copied. ")
+                    elif choice:
                         prepare(name, pid, current, choice)
                         target = (choice, current["id"])
         if not target and server in ready:
-            target = request(server, name, pid)
+            target = request(server, name, pid, queued)
         if target:
             # Only signal our own unreaped child. Never type a shell command into a pane.
             os.kill(pid, signal.SIGTERM)
@@ -379,17 +494,28 @@ def interact(server, name, pid, master, saved):
 
 def run(name, args, keep):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise Problem("Open an interactive terminal to start Claude.")
-    if name != "default":
-        check_login(name)
+        raise Problem("Open an interactive terminal to start an agent.")
     with control() as server:
         while True:
-            env = environment(name)
+            if codex(name):
+                env = codex_env(name)
+                title = label(name)
+            else:
+                if name != "default":
+                    check_login(name)
+                env = environment(name)
+                title = "Claude  ·  " + name
             saved = termios.tcgetattr(0)
-            print(f"Claude  ·  {name}   |   Ctrl+\\  accounts", flush=True)
+            print(f"{title}   |   Ctrl+\\  accounts", flush=True)
             pid, master = pty.fork()
             if pid == 0:
-                os.execve(CLAUDE, ["claude", *args], env)
+                try:
+                    if codex(name):
+                        os.execvpe("codex", ["codex", *args], env)
+                    os.execve(CLAUDE, ["claude", *args], env)
+                except OSError as error:
+                    print(error, file=sys.stderr, flush=True)
+                    os._exit(127)
             def resize(*_):
                 fcntl.ioctl(master, termios.TIOCSWINSZ, size(0))
             old = signal.signal(signal.SIGWINCH, resize)
@@ -405,6 +531,12 @@ def run(name, args, keep):
             if not switch:
                 return os.waitstatus_to_exitcode(status)
             name, sid = switch
+            if sid is None:
+                # Start a separate agent only after a normal exit. Never replay the previous CLI flags.
+                if status != 0:
+                    return os.waitstatus_to_exitcode(status)
+                args, keep = [], []
+                continue
             args = resume_args(sid) + keep
             if not args or args[0] != "--resume":
                 print("No saved messages in this chat. Opening a blank prompt.")
@@ -456,6 +588,7 @@ def main(args):
             os.execv(CLAUDE, ["claude", *args])
     ROOT.mkdir(parents=True, mode=0o700, exist_ok=True)
     PROFILES.mkdir(mode=0o700, exist_ok=True)
+    CODEX_PROFILES.mkdir(mode=0o700, exist_ok=True)
     if implicit:
         return run("default", args, keep)
     if not args:
@@ -465,15 +598,23 @@ def main(args):
     elif args == ["resume"]:
         return handoff()
     elif args == ["list"]:
-        for name in names():
-            print(f"{name}   {label(name)}")
+        for name in names() + codex_names():
+            print(name if codex(name) else f"{name}   {label(name)}")
     elif args[0] == "_rex":
         remote(args[1:])
-    elif args == ["_nickname"]:
+    elif args == ["_panes"]:
+        open_panes()
+    elif args[0] == "_nickname":
         try:
-            print(json.dumps({"name": new_nickname(sys.stdin.read())}))
+            print(json.dumps({"name": new_nickname(sys.stdin.read(), args[1] if len(args) > 1 else "claude")}))
         except Problem as error:
             print(json.dumps({"error": str(error)}))
+    elif args[0] in ("add", "login") and len(args) == 2 and codex(args[1]):
+        return codex_login("codex:" + nickname(args[1][6:]), args[0] == "add")
+    elif codex(args[0]):
+        if args[1:] not in ([], ["resume"]) and not (len(args) == 3 and args[1] in ("-m", "--model", "resume")):
+            raise Problem("Use cs codex:NAME, optionally with resume or -m MODEL.")
+        return run(args[0], args[1:], [])
     elif args[0] == "add" and len(args) <= 2:
         name = new_nickname(args[1]) if len(args) == 2 else ask_nickname()
         if name:
@@ -493,6 +634,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except (Problem, OSError) as error:
-        sys.exit(f"Claude accounts: {error}")
+        sys.exit(f"Agent accounts: {error}")
     except (KeyboardInterrupt, EOFError):
         sys.exit(130)
