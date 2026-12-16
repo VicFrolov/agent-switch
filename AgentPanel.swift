@@ -16,7 +16,7 @@ struct Choice: Decodable, Identifiable {
 
 struct Question: Decodable {
     let title: String
-    let hint, first: String?
+    let hint, selectedID: String?
     let items: [Choice]
     let accounts, refreshing: Bool?
 }
@@ -35,14 +35,14 @@ struct LimitBar: View {
     }
     var body: some View {
         HStack(spacing: 9) {
-            Text(meter.window).frame(width: 42, alignment: .trailing)
+            Text(meter.window).frame(width: 32, alignment: .trailing)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.18)).frame(width: 102)
-                Capsule().fill(color).frame(width: 1.02 * min(100, max(0, meter.percent)))
+                Capsule().fill(Color.secondary.opacity(0.18)).frame(width: 90)
+                Capsule().fill(color).frame(width: 0.9 * min(100, max(0, meter.percent)))
             }.frame(height: 8)
             Text(String(format: "%g%%", meter.percent))
-                .fontWeight(.semibold).monospacedDigit().frame(width: 58, alignment: .trailing)
-            Text(meter.reset).foregroundStyle(.secondary).frame(width: 111, alignment: .trailing)
+                .fontWeight(.semibold).monospacedDigit().frame(width: 51, alignment: .trailing)
+            Text(meter.reset).foregroundStyle(.secondary).frame(width: 89, alignment: .trailing)
         }.font(.system(size: 14))
     }
 }
@@ -56,20 +56,25 @@ struct Reading: Decodable {
 
 struct Panel: View {
     let question: Question
-    @State private var selected = 0
+    let choices: [Choice]
+    @State private var selected: Int
     @State private var refreshing = false
     @State private var readings: [String: Reading] = [:]
     @State private var hover: String?
     var accounts: Bool { question.accounts == true }
-    var choices: [Choice] {
-        question.items.filter { !accounts || !["+", "refresh", "settings"].contains($0.id) }
+    init(question: Question) {
+        self.question = question
+        let rows = question.items.filter { question.accounts != true || !["+", "@refresh"].contains($0.id) }
+        choices = rows
+        _selected = State(initialValue: rows.firstIndex { $0.id == question.selectedID } ?? 0)
     }
-    var rowHeight: CGFloat { accounts ? 88 : 74 }
+
+    var rowHeight: CGFloat { accounts ? 76 : 68 }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(question.title).font(.system(size: 24, weight: .semibold))
+                    Text(question.title).font(.system(size: 22, weight: .semibold))
                     if let hint = question.hint {
                         Text(hint).font(.system(size: 15)).foregroundStyle(.secondary)
                     }
@@ -80,13 +85,13 @@ struct Panel: View {
                         Label(refreshing ? "Refreshing…" : "Refresh usage", systemImage: "arrow.clockwise")
                     }.controlSize(.large).disabled(refreshing).keyboardShortcut("r", modifiers: [.command])
                 }
-            }.padding(.horizontal, 26).padding(.top, 24).padding(.bottom, 22)
+            }.padding(.horizontal, 22).padding(.top, 19).padding(.bottom, 15)
             if accounts {
                 HStack {
                     Text("ACCOUNT")
                     Spacer()
                     Text("LIMIT USED")
-                    Text("RESETS").frame(width: 114, alignment: .trailing)
+                    Text("RESETS").frame(width: 95, alignment: .trailing)
                 }
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 .padding(.horizontal, 30).padding(.bottom, 8)
@@ -99,28 +104,20 @@ struct Panel: View {
                         }
                     }.padding(.horizontal, 12).padding(.vertical, 3)
                 }
+                .onAppear { reader.scrollTo(selected, anchor: .center) }
                 .onChange(of: selected) { _, value in reader.scrollTo(value, anchor: .center) }
             }.frame(height: min(CGFloat(choices.count) * (rowHeight + 4) + 6, 445))
-            Divider().padding(.top, 14)
+            Divider().padding(.top, 9)
             HStack(spacing: 14) {
                 if accounts {
                     Button { finish("+") } label: { Label("Add account", systemImage: "plus") }
-                    Spacer()
-                    Text("First option when switching").foregroundStyle(.secondary)
-                    Menu(question.first ?? "This pane") {
-                        Button("This pane") { finish("pref-pane") }
-                        Button("This Rex session") { finish("pref-session") }
-                        Button("All Rex sessions") { finish("pref-rex") }
-                        Divider()
-                        Button("My last choice") { finish("pref-last") }
-                    }.frame(width: 185).help("Choose the first option you see after selecting an account. Nothing switches automatically.")
                 } else {
                     Button("Back") { finish("back") }
-                    Spacer()
-                    Text("↑ ↓  Navigate     ↩  Choose     Esc  Close").foregroundStyle(.secondary)
                 }
-            }.padding(.vertical, 18).padding(.horizontal, 26).controlSize(.large)
-        }.frame(width: 796).background(Color(nsColor: .windowBackgroundColor))
+                Spacer()
+                Text("↑ ↓  Navigate     ↩  Choose     Esc  Close").font(.system(size: 13)).foregroundStyle(.secondary)
+            }.padding(.vertical, 12).padding(.horizontal, 22).controlSize(.regular)
+        }.frame(width: 712).background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             if question.refreshing == true { refresh(force: false) }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -128,7 +125,7 @@ struct Panel: View {
                 case 53: finish()
                 case 125: selected = (selected + 1) % choices.count
                 case 126: selected = (selected + choices.count - 1) % choices.count
-                case 36, 76: finish(hover ?? choices[selected].id)
+                case 36, 76: finish(choices[selected].id)
                 case 123 where !accounts: finish("back")
                 default: return event
                 }
@@ -167,7 +164,8 @@ struct Panel: View {
         let reading = readings[item.id]
         let bars = reading.map { $0.meters ?? [] } ?? item.meters ?? []
         let active = item.active == true
-        let highlighted = hover.map { $0 == item.id } ?? (index == selected)
+        let highlighted = index == selected
+        let background = hover == item.id ? Color.secondary.opacity(0.12) : Color(nsColor: .controlBackgroundColor)
         return Button { finish(item.id) } label: {
             HStack(spacing: 13) {
                 Image(systemName: active ? "checkmark.circle.fill" : item.symbol ?? "circle")
@@ -188,7 +186,7 @@ struct Panel: View {
                     Text(reading != nil ? "Check /usage" : detail).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
             }.padding(.horizontal, 16).frame(height: rowHeight)
-             .background(RoundedRectangle(cornerRadius: 12).fill(highlighted ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
+             .background(RoundedRectangle(cornerRadius: 12).fill(highlighted ? Color.accentColor.opacity(0.12) : background))
              .overlay(RoundedRectangle(cornerRadius: 12).stroke(highlighted ? Color.accentColor.opacity(0.7) : Color.secondary.opacity(0.09)))
              .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { inside in
@@ -215,7 +213,9 @@ window.titleVisibility = .hidden
 window.isMovableByWindowBackground = true
 window.level = .floating
 window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-let host = NSHostingView(rootView: Panel(question: question))
+let panel = Panel(question: question)
+guard !panel.choices.isEmpty else { finish() }
+let host = NSHostingView(rootView: panel)
 window.contentView = host
 window.setContentSize(host.fittingSize)
 window.center()

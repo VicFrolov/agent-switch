@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -661,30 +661,31 @@ SETTINGS = ROOT / "picker.json"
 SCOPES = ("pane", "session", "rex")
 
 
-def preferences(*args):
+def last_scopes():
     saved = read_json(SETTINGS)
-    result = dict(default="pane", remember=saved.get("remember") is True)
-    for field in ("default", "last"):
-        if saved.get(field) in SCOPES:
-            result[field] = saved[field]
-    if args:
-        if len(args) == 2 and args[0] == "prefer" and args[1] in (*SCOPES, "last"):
-            result["remember"] = args[1] == "last"
-            if not result["remember"]:
-                result["default"] = args[1]
-                result.pop("last", None)
-        elif len(args) == 2 and args[0] == "last" and args[1] in SCOPES and result["remember"]:
-            result["last"] = args[1]
-        else:
-            raise Problem("Unknown picker preference.")
-        write_json(SETTINGS, result)
+    # Earlier versions stored one preference for both agents.
+    fallback = saved.get("last", saved.get("default", "pane"))
+    result = {}
+    for agent in ("claude", "codex"):
+        scope = saved.get(agent, fallback)
+        result[agent] = scope if scope in SCOPES else "pane"
     return result
+
+
+def remember_scope(agent, scope):
+    if agent not in ("claude", "codex") or scope not in SCOPES:
+        raise Problem("Unknown agent or switch scope.")
+    with (ROOT / "picker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = last_scopes()
+        saved[agent] = scope
+        write_json(SETTINGS, saved)
 
 
 def picker(args):
     pid, block, process = args
     state = inspect_pane(pid, block, [], process)
-    state.update(profiles=profiles(), settings=preferences())
+    state.update(profiles=profiles(), scopes=last_scopes())
     panel = HOME / ".config/claude-switch/AgentPanel"
     state["native"] = panel.is_file() and os.access(panel, os.X_OK)
     latest = read_json(BATCH)
@@ -1297,8 +1298,9 @@ def main(args):
             print(name if codex(name) else f"{name}   {label(name)}")
     elif args[:1] == ["_picker"] and len(args) == 4:
         picker(args[1:])
-    elif args[0] == "_settings":
-        print(json.dumps(preferences(*args[1:])))
+    elif args[0] == "_remember" and len(args) == 3:
+        remember_scope(*args[1:])
+        print("{}")
     elif args[0] == "_scopes" and len(args) == 4:
         print(json.dumps(scope_plans(*args[1:])))
     elif args[0] == "_meter" and len(args) in (2, 3):

@@ -1,7 +1,7 @@
 -- Exercise the actual action under rex config check without touching live panes.
 local accounts = assert(loadfile("accounts.lua"))
 local action, state, questions, responses, command, focused, split, paste, stale
-local prefs = {default = "pane", remember = false}
+local scopes = {claude = "pane", codex = "pane"}
 local here, other = "block:current", "block:elsewhere"
 local terminal = "com.superlogical.terminal"
 local stub = {
@@ -37,16 +37,14 @@ local stub = {
     local data = state
     if argv[2] == "_picker" then
       assert(argv[3] == "42" and argv[4] == here)
-      data.settings = prefs
-    elseif argv[2] == "_settings" then
-      if argv[3] == "prefer" then
-        prefs.remember = argv[4] == "last"
-        if not prefs.remember then prefs.default = argv[4] end
-      else
-        prefs.last = argv[4]
-      end
-      data = prefs
+      data.scopes = scopes
+    elseif argv[2] == "_remember" then
+      assert(command, "Must dispatch successfully before remembering")
+      scopes[argv[3]] = argv[4]
+      data = {}
     elseif argv[2] == "_scopes" then
+      assert(not (state.id and argv[5]:sub(1, 6) == "codex:"))
+      assert(not (state.agent == "codex" and argv[5]:sub(1, 6) ~= "codex:"))
       assert(argv[3] == here and argv[4] == "session")
       local row = {place = "Test", source = "default", status = "waiting for idle", child = 9, chat = "chat"}
       data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
@@ -104,7 +102,7 @@ local function open(initial, ...)
   action({block_id = here})
   local count = 0
   for _, row in ipairs(questions[1].items) do
-    assert(row.id ~= "*" and row.id ~= "+codex")
+    assert(row.id ~= "settings" and row.id ~= "*" and row.id ~= "+codex")
     if row.id == "default" then assert(row.detail == "5h 70% used") end
     if row.title:find("✓", 1, true) then
       count = count + 1
@@ -124,11 +122,15 @@ open(claude, "personal")
 assert(not command)
 open(claude, "personal", "pane")
 assert(command[5] == "9" and command[6] == "chat" and command[7] == "personal" and not split)
+open(claude, "codex:default")
+assert(#questions[2].items == 2 and questions[2].items[1].id == "split")
+assert(questions[2].items[2].subtitle:find("stays with Claude"))
 open(claude, "codex:default", "pane")
 assert(command[5] == "next" and command[7] == "codex:default" and not split)
 open(codex, "codex:team", "pane")
 assert(command[7] == "codex:team")
 open(codex, "personal", other)
+assert(questions[2].items[1].id == other and #questions[2].items == 3)
 assert(focused == other and not command and not split)
 open({process = "codex", agent = "codex"}, "personal", "manual")
 assert(not command and not split and not paste)
@@ -151,17 +153,20 @@ claude.idle = false
 open(claude, "personal", "pane")
 assert(command[3] == "pane" and command[6] == "preview")
 claude.idle = true
-open(claude, "settings", "rex")
-open(claude, "personal")
-assert(questions[2].items[1].id == "rex")
-open(claude, "settings", "last")
+assert(scopes.claude == "pane")
+open(claude, "personal", "session", "no")
+assert(scopes.claude == "pane")
 open(claude, "personal", "session", "yes")
-assert(questions[2].items[1].id == "rex" and prefs.last == "session")
+assert(scopes.claude == "session" and scopes.codex == "pane")
 open(claude, "personal")
 assert(questions[2].items[1].id == "session")
+open(claude, "codex:default", "pane")
+assert(scopes.claude == "session" and scopes.codex == "pane")
+open(codex, "codex:team")
+assert(questions[2].items[1].id == "pane")
 claude.pending = {count = 1, target = "personal"}
-open(claude, "pending", "refresh", "cancel", "ok")
+open(claude, "@pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
 stale = true
 local ok, reason = pcall(open, claude, "personal", "pane")
-assert(not ok and reason:find("pane changed") and not command)
+assert(not ok and reason:find("pane changed") and not command and scopes.claude == "session")

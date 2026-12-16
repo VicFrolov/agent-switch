@@ -10,12 +10,13 @@ Switch **OpenAI Codex** or **Anthropic Claude Code** accounts in one or more mac
 
 In your chat pane, press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts…**
 
-The checkmark shows the active account. Choose a profile, then **This pane**, **This Rex session**, or **All Rex sessions**. Review the affected chats before a group switch.
+The checkmark shows the active account. Choose a profile, then **This pane**, **This Rex session**, or **All Rex sessions**. The picker remembers your last choice for each agent. Group switches only affect the selected agent and always ask for confirmation.
 
 - **Claude** waits for idle and resumes your chat. Save drafts first. Claude may ask to copy it or reconnect MCP servers.
-- **Codex or a different agent** starts a fresh chat after `/exit`.
+- **Codex** starts a fresh chat on the new profile after `/exit`.
+- **Changing agents?** Open the other agent beside your current chat to keep both running. Each has its own history.
 
-See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh usage** checks again without interrupting open chats. Use the bottom menu to choose which option appears first.
+See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh usage** checks again without interrupting open chats.
 
 ### Terminal commands
 

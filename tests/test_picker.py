@@ -104,16 +104,24 @@ class PickerTests(unittest.TestCase):
                 with self.assertRaisesRegex(cli["Problem"], "moved"):
                     cli["advance"](row, "work")
 
-    def test_preferences_only_store_supported_scopes(self):
-        prefs = self.cli["preferences"]
-        self.assertEqual(prefs(), {"default": "pane", "remember": False})
-        prefs("prefer", "session")
-        prefs("prefer", "last")
-        prefs("last", "rex")
-        self.assertEqual(prefs(), {"default": "session", "last": "rex", "remember": True})
-        self.assertEqual(prefs("prefer", "session"), {"default": "session", "remember": False})
-        with self.assertRaises(self.cli["Problem"]):
-            prefs("prefer", "all")
+    def test_last_scope_is_automatic_and_separate_per_agent(self):
+        read = self.cli["last_scopes"]
+        remember = self.cli["remember_scope"]
+        self.assertEqual(read(), {"claude": "pane", "codex": "pane"})
+        remember("claude", "rex")
+        self.assertEqual(read(), {"claude": "rex", "codex": "pane"})
+        remember("codex", "session")
+        self.assertEqual(read(), {"claude": "rex", "codex": "session"})
+        for args in (("claude", "all"), ("unknown", "session"), ("codex", "split")):
+            with self.assertRaises(self.cli["Problem"]):
+                remember(*args)
+        self.assertEqual(read(), {"claude": "rex", "codex": "session"})
+
+    def test_older_picker_preferences_are_read_once(self):
+        self.cli["SETTINGS"].write_text('{"default":"pane","last":"session","remember":true}')
+        self.assertEqual(self.cli["last_scopes"](), {"claude": "session", "codex": "session"})
+        self.cli["remember_scope"]("claude", "pane")
+        self.assertEqual(json.loads(self.cli["SETTINGS"].read_text()), {"claude": "pane", "codex": "session"})
 
     def test_usage_screen_excludes_model_specific_and_extra_limits(self):
         import datetime

@@ -29,7 +29,8 @@ local function pick(question)
   end
   local compact = {}
   for _, row in ipairs(question.items) do
-    table.insert(compact, {id = row.id, title = row.title, subtitle = row.subtitle, detail = row.detail})
+    local item = {id = row.id, title = row.title, subtitle = row.subtitle, detail = row.detail}
+    if row.id == question.selectedID then table.insert(compact, 1, item) else table.insert(compact, item) end
   end
   local value, why = rex.ui.pick{title = question.title, items = compact}
   if not value and why ~= "cancelled" then error("Picker unavailable. Run cs in a shell.", 0) end
@@ -150,65 +151,75 @@ local function chat_count(n)
   return n .. (n == 1 and " chat" or " chats")
 end
 
-local function preference(prefs)
-  local items = {}
-  for _, key in ipairs({"pane", "session", "rex", "last"}) do
-    local selected = key == (prefs.remember and "last" or prefs.default)
-    table.insert(items, {id = key, title = scopes[key] or "My last choice", detail = selected and "✓" or ""})
-  end
-  local scope = pick{title = "Which option should appear first?", items = items}
-  if scope then invoke({cli, "_settings", "prefer", scope}) end
-end
-
 local function choose_scope(id, proc, state, name)
   local is_codex = name:sub(1, 6) == "codex:"
+  local agent = is_codex and "Codex" or "Claude"
+  local current_agent = state.id and "Claude" or (state.agent == "codex" and "Codex" or nil)
+  local changing_agent = current_agent and agent ~= current_agent
   local is_claude_switch = state.id and not is_codex
   local same = name == state.profile
-  local preferred = state.settings.last or state.settings.default
   local items, panes = {}, {}
   local function option(key, text, note, detail)
-    local row = {id = key, title = text, subtitle = note, detail = detail}
-    if key == preferred then table.insert(items, 1, row) else table.insert(items, row) end
+    table.insert(items, {id = key, title = text, subtitle = note, detail = detail})
   end
-  local ok, plans = pcall(invoke, {cli, "_scopes", id, rex.session.view{}.session_id, name})
+
+  local ok, plans
   local note = is_codex and "New Codex chats after /exit." or "Waits for idle. Claude may copy chats and files. Save drafts first."
-  if not same then
-    if is_claude_switch then
-      local text = state.idle and "Resume this chat. Claude may copy files. Unsent text is lost." or note
-      if state.unmanaged then text = "Prepare a manual switch with /exit and cs resume." end
-      option("pane", scopes.pane, text)
-    elseif state.can_queue then
-      option("pane", "Start here after /exit", "Finish your turn, then type /exit. A new chat starts here.")
-    elseif proc.name == "zsh" or proc.name == "bash" then
-      option("paste", "Paste cs " .. name .. " here", "Check the command at your shell prompt, then press Return.")
-    elseif state.agent or state.id then
-      option("manual", "Type /exit, then cs " .. name, "Start a separate chat from the shell.")
-    end
-  end
-  if ok then
-    for _, scope in ipairs({"session", "rex"}) do
-      local count = #plans[scope].rows
-      local previous = scope == "session" and #plans.pane.rows or #plans.session.rows
-      if count > previous then
-        local where = scope == "session" and "Include the other tabs in this session." or "Include all local Rex sessions."
-        option(scope, scopes[scope], where, chat_count(count))
+  if not changing_agent then
+    ok, plans = pcall(invoke, {cli, "_scopes", id, rex.session.view{}.session_id, name})
+    if not same then
+      if is_claude_switch then
+        local text = state.idle and "Resume this chat. Claude may copy files. Unsent text is lost." or note
+        if state.unmanaged then text = "Prepare a manual switch with /exit and cs resume." end
+        option("pane", scopes.pane, text)
+      elseif state.can_queue then
+        option("pane", "Start here after /exit", "Finish your turn, then type /exit. A new chat starts here.")
+      elseif proc.name == "zsh" or proc.name == "bash" then
+        option("paste", "Paste cs " .. name .. " here", "Check the command at your shell prompt, then press Return.")
+      elseif state.agent then
+        option("manual", "Type /exit, then cs " .. name, "Start a separate chat from the shell.")
       end
     end
-  else
-    option("error", "Group counts unavailable", "Select for details. You can still use this pane.")
+    if ok then
+      for _, scope in ipairs({"session", "rex"}) do
+        local count = #plans[scope].rows
+        local previous = scope == "session" and #plans.pane.rows or #plans.session.rows
+        if count > previous then
+          option(scope, scopes[scope], agent .. " chats only. Review the list before switching.", chat_count(count))
+        end
+      end
+    else
+      option("error", "Group counts unavailable", "Select for details. You can still use this pane.")
+    end
   end
+
   if not same and not is_claude_switch then
     panes = other_panes(id)
     for _, pane in ipairs(panes) do
       if pane.profile == name then
-        option(pane.id, "Go to existing chat  ·  Tab " .. pane.tab, pane.proc.cwd, pane.id:sub(-6))
+        option(pane.id, "Go to existing " .. agent .. " chat  ·  Tab " .. pane.tab, pane.proc.cwd, pane.id:sub(-6))
       end
     end
-    option("split", "Start in a split beside this pane", "Keep this pane running. Start a separate chat.")
+    if changing_agent then
+      option("split", "Open " .. agent .. " beside " .. current_agent, "Keep this chat running. Start a separate chat in the same folder.")
+      local warning = "New chat. Your " .. current_agent .. " conversation stays with " .. current_agent .. "."
+      if state.can_queue then
+        option("pane", "Start " .. agent .. " here after /exit", warning)
+      else
+        option("manual", "Type /exit, then cs " .. name, warning)
+      end
+    else
+      option("split", "Start in a split beside this pane", "Keep this pane running. Start a separate chat.")
+    end
   end
   if #items == 0 then return end
   local heading = same and "Switch other chats to " or "Switch to "
-  local action = pick{title = heading .. title(name), items = items}
+  local selected = state.scopes[agent:lower()]
+  if changing_agent then
+    heading = "Open "
+    selected = items[1].id
+  end
+  local action = pick{title = heading .. title(name), items = items, selectedID = selected}
   if action == "back" then return "back" end
   if not action or action == "manual" then return end
   if action == "error" then error(plans, 0) end
@@ -261,7 +272,7 @@ local function choose_scope(id, proc, state, name)
     end
     return
   end
-  if state.settings.remember then invoke({cli, "_settings", "last", action}) end
+  if not changing_agent then invoke({cli, "_remember", agent:lower(), action}) end
 end
 
 local function show_accounts(ctx)
@@ -284,23 +295,17 @@ local function show_accounts(ctx)
     table.insert(items, {id = "!", title = "Cancel switch to " .. title(state.queued), subtitle = "Queued for /exit"})
   end
   if state.pending then
-    table.insert(items, {id = "pending", title = "Switching to " .. title(state.pending.target),
+    table.insert(items, {id = "@pending", title = "Switching to " .. title(state.pending.target),
       subtitle = "Review or cancel pending switches", detail = chat_count(state.pending.count)})
   end
   table.insert(items, {id = "+", title = "＋ Add account…"})
-  local first = state.settings.remember and "My last choice" or scopes[state.settings.default]
-  table.insert(items, {id = "refresh", title = "Refresh usage"})
-  table.insert(items, {id = "settings", title = "Show first", detail = first})
-  local choice = pick{title = "Agent Accounts", items = items, first = first, accounts = true,
-    refreshing = state.refreshing, hint = "Choose an account, then choose which chats to switch."}
+  table.insert(items, {id = "@refresh", title = "Refresh usage"})
+  local choice = pick{title = "Agent Accounts", items = items, accounts = true,
+    refreshing = state.refreshing, selectedID = state.profile, hint = "Select an account to see your options."}
   if not choice then return end
-  if choice == "settings" then
-    preference(state.settings)
-  elseif choice:sub(1, 5) == "pref-" then
-    invoke({cli, "_settings", "prefer", choice:sub(6)})
-  elseif choice == "refresh" then
+  if choice == "@refresh" then
     rex.exec({cli, "--usage"}, {timeout = 90})
-  elseif choice == "pending" then
+  elseif choice == "@pending" then
     progress(invoke({cli, "_group", "status"}))
   elseif choice == "!" then
     verify(id, proc)

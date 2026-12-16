@@ -34,7 +34,8 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 | --- | --- |
 | The checked profile | The current chat stays put. If other chats can switch to this profile, you can choose a group. |
 | Another Claude profile while using Claude | Choose **This pane** to resume here. A managed busy chat waits for idle. Claude can ask you to copy the conversation. |
-| Another agent or a different Codex profile | Choose **Start here after /exit**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
+| A different agent | Focus an existing chat or open a split to keep the original chat and its connections running. **Start here after /exit** opens a separate chat in the same folder. |
+| A different Codex profile | Choose **Start here after /exit**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
 | **Go to existing chat** | Focus that profile's existing pane in this Rex session. The chat keeps its history and live connections. |
 | **Start in a split** | Open a second pane beside this one and keep both agents running. |
 | A profile from zsh or bash | A shell has no active account. Choose **Paste** at an empty prompt, review the command, and press Return. |
@@ -45,7 +46,9 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. Review the list and confirm. If two options affect identical chats, only the narrower option appears.
 
-The menu at the bottom controls the first option after you choose an account. Leave **This pane** selected for the simplest setup, or pick **My last choice**. This only changes the order. A group always requires confirmation.
+The picker highlights your last confirmed choice separately for Claude and Codex. The compact picker puts it first. If that choice is unavailable, the first available option is highlighted. Cancelling leaves your preference unchanged. Group switches still require confirmation.
+
+A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. Choosing the other agent from a chat offers a single chat or a split. To carry context over, ask the original agent for a short summary of the goal, decisions, files changed, and remaining work. Review the summary before sharing it with the other agent.
 
 From a shell, replace `work` with a saved nickname. Omit `--preview` to review and confirm.
 
