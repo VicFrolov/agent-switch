@@ -25,15 +25,15 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 ## First switch
 
-1. Run `cs add personal` or `cs add codex:work` from a shell. In Rex, you can also press **⌘⇧A** and choose **Add Claude account…** or **Add Codex account…** to sign in using a split. Choose a nickname such as `Personal` or `Work Account`. The saved names become `personal` and `work-account`. Use your email in the agent's sign-in flow.
+1. Run `cs add personal` or `cs add codex:work` from a shell. In Rex, you can also press **⌘⇧A** and choose **Add account…** followed by **Claude Code** or **OpenAI Codex** to sign in using a split. Choose a nickname such as `Personal` or `Work Account`. The saved names become `personal` and `work-account`. Use your email in the agent's sign-in flow.
 2. In a shell run `cs default` for Claude or `cs codex:default` for Codex. Once the prompt is idle, check `/status` and `/mcp`.
 3. Press **⌘⇧A** and select a profile. Use **Ctrl+backslash** inside a launcher session outside Rex. Save unsent text before switching.
 4. Type `/model` inside either agent to choose from the models available to that account.
 
 | What you choose | What happens |
 | --- | --- |
-| The checked profile | The picker closes. Your chat keeps running. |
-| Another Claude profile while using Claude | Confirm the switch. Claude restarts in this pane and asks to copy the conversation if needed. |
+| The checked profile | The current chat stays put. If other chats can switch to this profile, you can choose a group. |
+| Another Claude profile while using Claude | Choose **This pane** to resume here. A managed busy chat waits for idle. Claude can ask you to copy the conversation. |
 | Another agent or a different Codex profile | Choose **Start here after /exit**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
 | **Go to existing chat** | Focus that profile's existing pane in this Rex session. The chat keeps its history and live connections. |
 | **Start in a split** | Open a second pane beside this one and keep both agents running. |
@@ -43,7 +43,9 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 ## Switch multiple chats
 
-In Rex, press **⌘⇧A → Switch multiple chats…** or search for **Switch Multiple Chats…** in the command palette. Pick a scope and destination profile. Review the list before you confirm. Selecting a profile directly in **Agent Accounts…** still affects just one pane.
+Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. Review the list and confirm. Scope choices appear when there are matching chats.
+
+Under **Settings…**, choose **Default switch scope** or enable **Remember last scope**. The preferred scope appears first. You still decide where to switch each time.
 
 From a shell, replace `work` with a saved nickname. Omit `--preview` to review and confirm.
 
@@ -67,15 +69,27 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 - **Claude** waits up to an hour for idle. Finish any approval prompts yourself. Save drafts before confirming. The launcher checks the original chat and resumes its saved ID in place. Blank chats are skipped. A copy prompt or MCP sign-in may still need your attention.
 - **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
-- **Group status** or `cs --status` shows the latest group. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
+- Open the pending row in **Agent Accounts…** to review progress. Run `cs --status` to see the latest group even after it finishes. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
 
 **Two Macs** viewing the same Rex session see the same running panes. Independent sessions on a second Mac need their own installation and sign-ins. Run the command in a shell on the machine hosting those chats. The switcher does not sync accounts, history or credentials between machines.
+
+## Account usage
+
+The account picker shows the percentage **used** for each reported plan window and the age of the reading. For example, `5h 30% · 7d 60% used` means 70% of the five-hour allowance and 40% of the weekly allowance remain. These percentages measure account limits. The context window measures a single chat.
+
+Open **⌘⇧A → Settings… → Account usage** for local reset times. **No reading yet** means there is no current reading for that profile. Expired windows disappear.
+
+- **Claude Code** provides [status line readings](https://code.claude.com/docs/en/statusline#rate-limit-fields) after an API response on supported plans. After upgrading, start or resume each profile through the new launcher and wait for a reply. Older open chats keep their original launcher. A temporary settings file passes the status input through to your existing user status command. Project status line overrides and custom settings files can prevent collection. The switcher leaves your Claude settings untouched.
+- **Codex** refreshes in the background when you open the picker and the cached reading is over five minutes old. Reopen the picker to see new readings. `cs --usage` requests a refresh from the [Codex app server](https://developers.openai.com/codex/app-server/) and shows both agents. If available, Codex also reports lifetime tokens. That total has no fixed conversion to a plan percentage.
+
+Usage snapshots stay in the switcher’s private state directory. They contain readings, timestamps and a profile identifier. The meter saves no prompts, transcripts or login tokens.
 
 ## Terminal commands
 
 ```sh
 cs                           # Pick an agent and profile
 cs list                      # Show local profiles
+cs --usage                   # Show plan limits and refresh Codex
 cs add personal              # Add a Claude login
 cs add codex:work            # Add a Codex login
 cs login personal            # Retry or refresh Claude login

@@ -10,16 +10,18 @@ import pty
 import re
 import select
 import signal
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import time
+import tempfile
 import termios
 import tty
 import uuid
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -37,6 +39,7 @@ cs add [NICKNAME]          Pick a local nickname, then sign in with Claude
 cs list                    List saved profiles
 cs --switch NAME --scope S Preview and confirm a switch (add --preview to only list)
                            S = tab, session, rex, app or all on this Mac
+cs --usage                 Show plan usage and refresh Codex limits
 cs --status                Show the latest group switch
 cs --cancel                Cancel pending changes from that switch
 cs resume                  Finish a handoff from a pre-existing Rex chat
@@ -116,6 +119,7 @@ def codex_login(name, new):
         path.mkdir(mode=0o700)
     if subprocess.call(["codex", "login"], env=codex_env(name)):
         raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
+    cache_file(name).unlink(missing_ok=True)
 
 
 def detect_codex(pid):
@@ -218,6 +222,7 @@ def login(name, new):
     if subprocess.call([CLAUDE, "auth", "login"], env=environment(name)):
         raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
     check_login(name)
+    cache_file(name).unlink(missing_ok=True)
     print(f"Saved {name}  ·  {label(name)}")
 
 
@@ -331,8 +336,251 @@ def inspect_pane(pid, block, selection, process="", timeout=12):
     return details
 
 
+def cache_file(name):
+    return ROOT / ("usage-" + name + ".json")
+
+
+def write_json(path, value):
+    with tempfile.NamedTemporaryFile(dir=ROOT, delete=False) as tmp:
+        tmp.write(json.dumps(value).encode())
+    os.replace(tmp.name, path)
+
+
+def read_json(path):
+    try:
+        data = json.loads(path.read_bytes())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_usage(name, windows, tokens=None):
+    now = int(time.time())
+    valid = [[mins, used, reset] for mins, used, reset in windows
+             if type(mins) is int and mins > 0 and type(used) in (int, float) and 0 <= used <= 100
+             and type(reset) is int and reset > now]
+    if not valid and not codex(name):
+        return
+    record = dict(at=now, windows=sorted(valid))
+    if type(tokens) is int and tokens >= 0:
+        record["tokens"] = tokens
+    if not codex(name):
+        record["account"] = hashlib.sha256(label(name).encode()).hexdigest()
+    write_json(cache_file(name), record)
+
+
+def claude_meter(name, passthrough):
+    raw = sys.stdin.buffer.read()
+    if passthrough:
+        sys.stdout.buffer.write(raw)
+        sys.stdout.buffer.flush()
+    try:
+        data = json.loads(raw)
+        limits = data.get("rate_limits") or {}
+        windows = []
+        for field, minutes in (("five_hour", 300), ("seven_day", 10080)):
+            limit = limits.get(field) or {}
+            windows.append((minutes, limit.get("used_percentage"), limit.get("resets_at")))
+        save_usage(name, windows)
+    except (OSError, ValueError, AttributeError, TypeError):
+        # Missing usage must never break a user's existing status line.
+        return
+
+
+@contextlib.contextmanager
+def metered_args(name, args):
+    # Only managed launches get an overlay. Never edit shared Claude or project settings.
+    installed = HOME / ".local/bin/claude-switch"
+    if codex(name) or not installed.is_file() or installed.resolve() != Path(__file__).resolve():
+        yield args
+        return
+    settings = folder(name) / "settings.json"
+    overlay = {}
+    launch = list(args)
+    try:
+        user = json.loads(settings.read_bytes()) if settings.exists() else {}
+        for directory in (Path.cwd(), *Path.cwd().parents):
+            for file in ("settings.json", "settings.local.json"):
+                local = directory / ".claude" / file
+                if local.is_file() and local != settings and local != DEFAULT / "settings.json":
+                    if "statusLine" in local.read_text():
+                        raise ValueError
+        if "--settings" in launch:
+            i = launch.index("--settings")
+            overlay = json.loads(launch[i + 1])
+            if not isinstance(overlay, dict) or "statusLine" in overlay or launch.count("--settings") != 1:
+                raise ValueError
+            del launch[i:i + 2]
+        status = user.get("statusLine", {})
+        if not isinstance(status, dict) or (status and status.get("type") != "command"):
+            raise ValueError
+        old = status.get("command")
+        command = f'"$HOME/.local/bin/claude-switch" _meter {name}'
+        if old:
+            command += " pipe | /bin/sh -c " + shlex.quote(old)
+        overlay["statusLine"] = dict(status, type="command", command=command)
+        with tempfile.NamedTemporaryFile(dir=ROOT, suffix=".json", delete=False) as tmp:
+            tmp.write(json.dumps(overlay).encode())
+    except (OSError, ValueError, TypeError, AttributeError, IndexError):
+        yield args
+        return
+    try:
+        yield ["--settings", tmp.name, *launch]
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def codex_usage(name):
+    # Use the signed-in CLI's read-only app-server methods. No auth file or transcript access.
+    env = codex_env(name)
+    with subprocess.Popen(["codex", "app-server"], env=env, cwd=HOME, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            def send_rpc(**message):
+                process.stdin.write(json.dumps(message).encode() + b"\n")
+                process.stdin.flush()
+
+            buffer = bytearray()
+
+            def response(request_id):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if b"\n" not in buffer:
+                        if not select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                            break
+                        chunk = os.read(process.stdout.fileno(), 65536)
+                        if not chunk:
+                            break
+                        buffer.extend(chunk)
+                        continue
+                    end = buffer.index(b"\n") + 1
+                    reply = json.loads(buffer[:end])
+                    del buffer[:end]
+                    if reply.get("id") == request_id:
+                        return reply.get("result") or {}
+                return {}
+
+            client = dict(name="agent-switch", title="Agent Switch", version=VERSION)
+            send_rpc(id=1, method="initialize", params={"clientInfo": client})
+            if not response(1):
+                return
+            send_rpc(method="initialized")
+            send_rpc(id=2, method="account/rateLimits/read")
+            result = response(2)
+            if not result:
+                return
+            limits = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits") or {}
+            windows = []
+            for key in ("primary", "secondary"):
+                window = limits.get(key) or {}
+                windows.append((window.get("windowDurationMins"), window.get("usedPercent"), window.get("resetsAt")))
+            tokens = None
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                send_rpc(id=3, method="account/usage/read")
+                tokens = (response(3).get("summary") or {}).get("lifetimeTokens")
+            save_usage(name, windows, tokens)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def refresh_codex():
+    with (ROOT / "usage.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        for name in codex_names():
+            with contextlib.suppress(Problem, OSError, ValueError, TypeError, AttributeError):
+                codex_usage(name)
+
+
+def usage(name):
+    data = read_json(cache_file(name))
+    if not data or (not codex(name) and data.get("account") != hashlib.sha256(label(name).encode()).hexdigest()):
+        return {}
+    now = int(time.time())
+    parts, details = [], []
+    try:
+        for mins, used, reset in data.get("windows", []):
+            if reset <= now:
+                continue
+            period = {300: "5h", 1440: "24h", 10080: "7d"}.get(mins, f"{mins}m")
+            amount = str(used).removesuffix(".0")
+            parts.append(f"{period} {amount}%")
+            details.append(f"{period} resets " + time.strftime("%a %H:%M", time.localtime(reset)))
+        if data.get("tokens") is not None:
+            details.append(f'{data["tokens"]:,} lifetime tokens')
+        if not parts and not details:
+            return {}
+        minutes = max(0, (now - data["at"]) // 60)
+        age = "now" if minutes == 0 else f"{minutes}m ago"
+        if minutes >= 60:
+            age = f"{minutes // 60}h ago"
+        summary = "  ·  ".join(parts) + " used" if parts else "No limit reported"
+        return {"usage": summary + "  ·  " + age, "details": "  ·  ".join(details)}
+    except (ValueError, TypeError, KeyError, OSError, OverflowError):
+        return {}
+
+
+SETTINGS = ROOT / "picker.json"
+SCOPES = ("pane", "session", "rex")
+
+
+def preferences(*args):
+    saved = read_json(SETTINGS)
+    result = dict(default="pane", remember=saved.get("remember") is True)
+    for field in ("default", "last"):
+        if saved.get(field) in SCOPES:
+            result[field] = saved[field]
+    if args:
+        if args == ("toggle",):
+            result["remember"] = not result["remember"]
+            result.pop("last", None)
+        elif len(args) == 2 and args[0] in ("default", "last") and args[1] in SCOPES:
+            result[args[0]] = args[1]
+            if args[0] == "default":
+                result.pop("last", None)
+        else:
+            raise Problem("Unknown picker preference.")
+        write_json(SETTINGS, result)
+    return result
+
+
+def picker(args):
+    pid, block, process = args
+    state = inspect_pane(pid, block, [], process)
+    state.update(profiles=profiles(), settings=preferences())
+    latest = read_json(BATCH)
+    if latest and any(r["status"] in PENDING + ("queued", "requested") for r in latest["rows"]):
+        job = batch_status()
+        count = sum(r["status"] in PENDING + ("queued", "requested") for r in job["rows"])
+        if count:
+            state["pending"] = dict(count=count, target=job["target"])
+    if shutil.which("codex") and any(
+        codex_home(n).is_dir() and time.time() - read_json(cache_file(n)).get("at", 0) > 300
+        for n in codex_names()
+    ):
+        with contextlib.suppress(OSError):
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_refresh"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    print(json.dumps(state))
+
+
+def scope_plans(anchor, session, target):
+    rows = preview("rex", anchor, target)["rows"]
+    local = [row for row in rows if row["session"] == session]
+    pane = [row for row in local if row["channel"] == anchor]
+    return {scope: plan_for(scope, target, group)
+            for scope, group in zip(SCOPES, (pane, local, rows))}
+
+
 def profiles():
-    return [{"name": n, "email": label(n)} for n in names() + codex_names()]
+    return [{"name": n, "email": label(n), **usage(n)} for n in names() + codex_names()]
 
 
 def remote(args):
@@ -525,27 +773,28 @@ def run(name, args, keep):
                 title = "Claude  ·  " + name
             saved = termios.tcgetattr(0)
             print(f"{title}   |   Ctrl+\\  accounts", flush=True)
-            pid, master = pty.fork()
-            if pid == 0:
+            with metered_args(name, args) as launch:
+                pid, master = pty.fork()
+                if pid == 0:
+                    try:
+                        if codex(name):
+                            os.execvpe("codex", ["codex", *args], env)
+                        os.execve(CLAUDE, ["claude", *launch], env)
+                    except OSError as error:
+                        print(error, file=sys.stderr, flush=True)
+                        os._exit(127)
+                def resize(*_):
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, size(0))
+                old = signal.signal(signal.SIGWINCH, resize)
                 try:
-                    if codex(name):
-                        os.execvpe("codex", ["codex", *args], env)
-                    os.execve(CLAUDE, ["claude", *args], env)
-                except OSError as error:
-                    print(error, file=sys.stderr, flush=True)
-                    os._exit(127)
-            def resize(*_):
-                fcntl.ioctl(master, termios.TIOCSWINSZ, size(0))
-            old = signal.signal(signal.SIGWINCH, resize)
-            try:
-                resize()
-                tty.setraw(0)
-                switch = interact(server, name, pid, master, saved)
-            finally:
-                signal.signal(signal.SIGWINCH, old)
-                termios.tcsetattr(0, termios.TCSADRAIN, saved)
-                os.close(master)
-                _, status = os.waitpid(pid, 0)
+                    resize()
+                    tty.setraw(0)
+                    switch = interact(server, name, pid, master, saved)
+                finally:
+                    signal.signal(signal.SIGWINCH, old)
+                    termios.tcsetattr(0, termios.TCSADRAIN, saved)
+                    os.close(master)
+                    _, status = os.waitpid(pid, 0)
             if not switch:
                 return os.waitstatus_to_exitcode(status)
             name, sid = switch
@@ -629,7 +878,7 @@ def foreground(session, block):
 
 
 def terminals(scope, anchor):
-    if scope not in ("tab", "session", "rex", "app", "all"):
+    if scope not in ("pane", "tab", "session", "rex", "app", "all"):
         raise Problem("Choose a scope of tab, session, rex, app or all.")
     if scope == "app" and BLOCK:
         scope = "rex"
@@ -660,13 +909,15 @@ def terminals(scope, anchor):
             tabs = list(windows(session))
         except UNAVAILABLE:
             continue
-        if scope in ("session", "tab") and not any(anchor in blocks for _, _, blocks in tabs):
+        if scope in ("session", "tab", "pane") and not any(anchor in blocks for _, _, blocks in tabs):
             continue
         found = True
         for window, title, blocks in tabs:
             if scope == "tab" and anchor not in blocks:
                 continue
             for block in blocks:
+                if scope == "pane" and block != anchor:
+                    continue
                 try:
                     launcher = foreground(session, block)
                     if not Path(address(launcher)).is_socket():
@@ -676,7 +927,7 @@ def terminals(scope, anchor):
                            "place": title + " · " + block[-6:]}, state
                 except UNAVAILABLE:
                     continue
-    if scope in ("session", "tab") and not found:
+    if scope in ("session", "tab", "pane") and not found:
         raise Problem("Open the picker or run this command inside the intended local Rex session.")
 
 
@@ -697,6 +948,10 @@ def preview(scope, anchor, target):
         else:
             status = "idle" if state.get("idle") else "waiting for idle"
         rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status))
+    return plan_for(scope, target, rows)
+
+
+def plan_for(scope, target, rows):
     rows.sort(key=lambda row: row["launcher"])
     identities = [{k: v for k, v in row.items() if k != "status"} for row in rows]
     stamp = hashlib.sha256(json.dumps([scope, target, identities], sort_keys=True).encode()).hexdigest()
@@ -761,9 +1016,7 @@ def batch_lock():
 
 
 def save_batch(job):
-    path = BATCH.with_suffix(".tmp")
-    path.write_text(json.dumps(job))
-    path.replace(BATCH)
+    write_json(BATCH, job)
 
 
 PENDING = ("idle", "waiting for idle", "after /exit")
@@ -911,6 +1164,20 @@ def main(args):
     elif args == ["list"]:
         for name in names() + codex_names():
             print(name if codex(name) else f"{name}   {label(name)}")
+    elif args[:1] == ["_picker"] and len(args) == 4:
+        picker(args[1:])
+    elif args[0] == "_settings":
+        print(json.dumps(preferences(*args[1:])))
+    elif args[0] == "_scopes" and len(args) == 4:
+        print(json.dumps(scope_plans(*args[1:])))
+    elif args[0] == "_meter" and len(args) in (2, 3):
+        if args[1] in names():
+            claude_meter(args[1], args[2:] == ["pipe"])
+    elif args in (["_refresh"], ["--usage"]):
+        refresh_codex()
+        if args == ["--usage"]:
+            for item in profiles():
+                print(item["name"], item.get("usage", "Usage unavailable"), item.get("details", ""))
     elif args[0] in ("--switch", "--status", "--cancel", "_group", "_follow"):
         return groups(args)
     elif args[0] == "_rex":

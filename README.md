@@ -10,12 +10,12 @@ Switch **OpenAI Codex** or **Anthropic Claude Code** accounts in one or more mac
 
 In your chat pane, press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts…**
 
-A checkmark shows the active profile for this pane. Select another profile or add an account.
+The checkmark shows the active account. Choose a profile, then **This pane**, **This Rex session**, or **All Rex sessions**. Review the affected chats before a group switch.
 
-- **Claude to Claude** — Confirm to resume your chat. Claude may ask to copy it. MCP servers may need another sign-in.
-- **New agent or Codex profile** — Choose **Start here after /exit**, then type `/exit` for a fresh chat.
+- **Claude** waits for idle and resumes your chat. Save drafts first. Claude may ask to copy it or reconnect MCP servers.
+- **Codex or a different agent** starts a fresh chat after `/exit`.
 
-**Switch multiple chats…** previews this tab, this Rex session, all Rex sessions, or all managed terminals on this Mac. Claude waits for idle. Codex waits for `/exit`. [Scopes and cancellation](docs/guide.md#switch-multiple-chats)
+**Settings** lets you choose which scope appears first. The picker shows [plan usage](docs/guide.md#account-usage) when available.
 
 ### Terminal commands
 
@@ -24,7 +24,7 @@ cs                   # Open the account picker
 cs list              # List saved profiles
 cs add work          # Add a Claude account
 cs add codex:work    # Add a Codex account
-cs --switch work --scope app --preview  # Check this terminal app
+cs --usage           # Check limits and reset times
 ```
 
 Press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker during a `cs` session.

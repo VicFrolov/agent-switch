@@ -1,6 +1,7 @@
 -- Exercise the actual action under rex config check without touching live panes.
 local accounts = assert(loadfile("accounts.lua"))
 local action, state, questions, responses, command, focused, split, paste, stale
+local prefs = {default = "pane", remember = false}
 local here, other = "block:current", "block:elsewhere"
 local terminal = "com.superlogical.terminal"
 local stub = {
@@ -34,14 +35,25 @@ local stub = {
   end,
   exec = function(argv, opts)
     local data = state
-    if argv[2] == "_panes" then
+    if argv[2] == "_picker" then
+      assert(argv[3] == "42" and argv[4] == here)
+      data.settings = prefs
+    elseif argv[2] == "_settings" then
+      if argv[3] == "toggle" then prefs.remember = not prefs.remember else prefs[argv[3]] = argv[4] end
+      data = prefs
+    elseif argv[2] == "_scopes" then
+      assert(argv[3] == here and argv[4] == "session")
+      local row = {place = "Test", source = "default", status = "waiting for idle", child = 9, chat = "chat"}
+      data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row}, stamp = "preview"},
+              rex = {rows = {row, row}, stamp = "preview"}}
+    elseif argv[2] == "_panes" then
       local list = rex.json.decode(opts.stdin)
       assert(#list == 1 and list[1].block == other and list[1].pid == 7)
       data = {[other] = "personal"}
     elseif argv[2] == "_group" then
       if argv[3] == "cancel" then assert(argv[4] == "group-token") end
       if argv[3] ~= "status" and argv[3] ~= "cancel" then
-        assert(argv[3] == "session" and argv[4] == here and argv[5] == "personal")
+        assert((argv[3] == "session" or argv[3] == "pane") and argv[4] == here and argv[5] == "personal")
       end
       data = {stamp = "preview", token = "group-token", target = "personal", rows = {
         {place = "Test", source = "default", status = "waiting for idle"},
@@ -81,15 +93,17 @@ accounts()
 
 local function open(initial, ...)
   state = initial
-  state.profiles = {{name = "default"}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
+  state.profiles = {{name = "default", usage = "5h 70% used"}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
   questions, responses = {}, {...}
   command, focused, split, paste = nil, nil, nil, nil
   action({block_id = here})
   local count = 0
   for _, row in ipairs(questions[1].items) do
-    if row.title:find("☑", 1, true) then
+    assert(row.id ~= "*" and row.id ~= "+codex")
+    if row.id == "default" then assert(row.detail == "5h 70% used") end
+    if row.title:find("✓", 1, true) then
       count = count + 1
-      assert(row.id == state.profile and row.detail == "Active")
+      assert(row.id == state.profile and row.subtitle:find("Active here"))
     end
     if not state.profile then assert(not row.title:find("☐", 1, true)) end
   end
@@ -100,14 +114,14 @@ end
 local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true}
 local codex = {profile = "codex:default", agent = "codex", pid = 9, can_queue = true}
 open(claude, "default")
-assert(#questions == 1 and not command and not split)
-open(claude, "personal", "no")
+assert(not command and not split)
+open(claude, "personal")
 assert(not command)
-open(claude, "personal", "yes")
+open(claude, "personal", "pane")
 assert(command[5] == "9" and command[6] == "chat" and command[7] == "personal" and not split)
-open(claude, "codex:default", "next")
+open(claude, "codex:default", "pane")
 assert(command[5] == "next" and command[7] == "codex:default" and not split)
-open(codex, "codex:team", "next")
+open(codex, "codex:team", "pane")
 assert(command[7] == "codex:team")
 open(codex, "personal", other)
 assert(focused == other and not command and not split)
@@ -117,17 +131,29 @@ open({process = "zsh"}, "personal", "paste")
 assert(paste == "cs personal" and not split)
 open({process = "zsh"}, "codex:default", "split")
 assert(split.anchor_id == here and split.focus and split.layout.options.command[6] == "codex:default")
-open(codex, "+codex")
+open(codex, "+", "codex")
 assert(split.layout.options.command[6] == "add" and split.layout.options.command[7] == "codex:team")
 codex.queued = "personal"
 open(codex, "!")
 assert(command[7] == "codex:default")
-open(claude, "*", "session", "personal", "no")
+open(claude, "personal", "session", "no")
+assert(questions[2].items[1].id == "pane")
+assert(questions[2].items[2].detail == "1 chat" and questions[2].items[3].detail == "2 chats")
 assert(not command and not split and not paste)
-open(claude, "*", "session", "personal", "yes", "ok")
+open(claude, "personal", "session", "yes")
 assert(command[6] == "preview" and not split and not paste)
-open(claude, "*", "status", "refresh", "cancel", "ok")
+claude.idle = false
+open(claude, "personal", "pane")
+assert(command[3] == "pane" and command[6] == "preview")
+claude.idle = true
+open(claude, "settings", "default", "rex", "toggle", "done")
+open(claude, "personal", "session", "yes")
+assert(questions[2].items[1].id == "rex" and prefs.last == "session")
+open(claude, "personal")
+assert(questions[2].items[1].id == "session")
+claude.pending = {count = 1, target = "personal"}
+open(claude, "pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
 stale = true
-local ok, reason = pcall(open, claude, "personal", "yes")
+local ok, reason = pcall(open, claude, "personal", "pane")
 assert(not ok and reason:find("pane changed") and not command)

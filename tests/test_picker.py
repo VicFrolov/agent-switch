@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import uuid
@@ -101,6 +103,86 @@ class PickerTests(unittest.TestCase):
             with patch.dict(cli, resume_args=lambda sid: ["--resume", sid]):
                 with self.assertRaisesRegex(cli["Problem"], "moved"):
                     cli["advance"](row, "work")
+
+    def test_preferences_only_store_supported_scopes(self):
+        prefs = self.cli["preferences"]
+        self.assertEqual(prefs(), {"default": "pane", "remember": False})
+        prefs("default", "session")
+        prefs("toggle")
+        prefs("last", "rex")
+        self.assertEqual(prefs(), {"default": "session", "last": "rex", "remember": True})
+        self.assertEqual(prefs("toggle"), {"default": "session", "remember": False})
+        with self.assertRaises(self.cli["Problem"]):
+            prefs("default", "all")
+
+    def test_claude_limit_cache_is_private_and_preserves_existing_status_line(self):
+        home = self.default.parent
+        installed = home / ".local/bin/claude-switch"
+        installed.parent.mkdir()
+        installed.symlink_to(Path(self.cli["__file__"]).resolve())
+        settings = self.default / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"type": "command", "command": "cat", "padding": 2}}))
+        before = settings.read_bytes()
+        payload = json.dumps({"transcript_path": "never-store-this", "rate_limits": {
+            "five_hour": {"used_percentage": 36.5, "resets_at": int(time.time()) + 600},
+            "seven_day": {"used_percentage": 100, "resets_at": int(time.time()) + 1200},
+        }}).encode()
+        with self.cli["metered_args"]("default", ["--settings", '{"model":"example"}']) as args:
+            path = Path(args[1])
+            overlay = json.loads(path.read_bytes())
+            self.assertEqual(overlay["model"], "example")
+            self.assertEqual(overlay["statusLine"]["padding"], 2)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            result = subprocess.run(["/bin/sh", "-c", overlay["statusLine"]["command"]], cwd=home,
+                                    env=dict(os.environ, HOME=str(home)), input=payload, capture_output=True, check=True)
+            self.assertEqual(result.stdout, payload)
+        self.assertFalse(path.exists())
+        self.assertEqual(settings.read_bytes(), before)
+        cache = self.cli["cache_file"]("default")
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("never-store-this", cache.read_text())
+        self.assertIn("5h 36.5%", self.cli["usage"]("default")["usage"])
+        self.assertIn("7d 100%", self.cli["usage"]("default")["usage"])
+        self.assertFalse(self.cli["usage"]("work"))
+        with patch("time.time", return_value=time.time() + 1300):
+            self.assertFalse(self.cli["usage"]("default"))
+        (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "changed@example.org"}}))
+        self.assertFalse(self.cli["usage"]("default"))
+
+    def test_codex_app_server_reports_actual_windows_and_token_totals(self):
+        home = self.default.parent
+        binary = home / ".local/bin/codex"
+        binary.parent.mkdir()
+        binary.write_text('''#!/usr/bin/env python3
+import sys, json, os, time
+assert sys.argv[1:] == ["app-server"]
+assert os.environ["CODEX_HOME"].endswith("/codex/work")
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialized":
+        continue
+    if method == "initialize":
+        result = {"userAgent": "test"}
+    elif method == "account/rateLimits/read":
+        result = {"rateLimitsByLimitId": {"codex": {"primary": {
+            "usedPercent": 88, "windowDurationMins": 10080, "resetsAt": int(time.time()) + 60
+        }}}}
+    elif method == "account/usage/read":
+        result = {"summary": {"lifetimeTokens": 1234}, "threadUsage": ["never-store-this"]}
+    else:
+        raise ValueError(method)
+    print(json.dumps({"id": request["id"], "result": result}), flush=True)
+''')
+        binary.chmod(0o700)
+        (self.cli["CODEX_PROFILES"] / "work").mkdir(parents=True)
+        with patch.dict(os.environ, PATH=str(binary.parent) + os.pathsep + os.environ["PATH"]):
+            self.cli["codex_usage"]("codex:work")
+        cached = self.cli["usage"]("codex:work")
+        self.assertIn("7d 88% used", cached["usage"])
+        self.assertIn("1,234 lifetime tokens", cached["details"])
+        self.assertNotIn("never-store-this", self.cli["cache_file"]("codex:work").read_text())
+        self.assertFalse(self.cli["usage"]("codex:default"))
 
     def test_terminal_picker_marks_only_the_active_row(self):
         with patch("builtins.input", return_value=""), contextlib.redirect_stdout(io.StringIO()) as out:

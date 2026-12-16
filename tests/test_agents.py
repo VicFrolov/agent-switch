@@ -98,6 +98,30 @@ class AgentTests(unittest.TestCase):
             time.sleep(.04)
         self.fail(f"{name} did not start, launcher exit {self.agent.poll()}")
 
+    def test_installed_launcher_attributes_usage_to_each_profile_after_resume(self):
+        installed = self.home / ".local/bin/claude-switch"
+        installed.symlink_to(CLI)
+        binary = self.home / ".local/bin/claude"
+        meter = """    import subprocess, time
+    assert sys.argv[1] == "--settings"
+    settings = json.loads(Path(sys.argv[2]).read_text())
+    del sys.argv[1:3]
+    percent = 19 if path.name == "work" else 73
+    data = {"rate_limits": {"five_hour": {"used_percentage": percent, "resets_at": int(time.time()) + 600}}}
+    subprocess.run(["/bin/sh", "-c", settings["statusLine"]["command"]], check=True,
+                   input=json.dumps(data).encode())
+"""
+        binary.write_text(PROVIDER.replace("    sid = ", meter + "    sid = "))
+        self.launch("default")
+        first = self.wait_profile("default", 1)
+        self.query(str(first["pid"]), first["id"], "work")
+        second = self.wait_profile("work", 2)
+        self.assertEqual(first["id"], second["id"])
+        profiles = {row["name"]: row.get("usage") for row in second["profiles"]}
+        self.assertIn("73% used", profiles["default"])
+        self.assertIn("19% used", profiles["work"])
+        self.assertIsNone(profiles["codex:default"])
+
     def test_switch_then_queue_cancel_and_cross_agents(self):
         self.launch("default", "--model", "claude-test")
         first = self.wait_profile("default", 1)
