@@ -1,6 +1,8 @@
 # Agent Accounts for Rex and zsh
 
-Press **⌘⇧A** in a local [Rex](https://www.superlogical.com/rex) pane to see your Claude Code and Codex profiles. The checkmark belongs to the **focused pane**. Each pane can use a different account.
+`cs` is a macOS command-line tool for switching between Claude Code and Codex accounts in the same terminal. Run `cs` to choose a profile. Press **Ctrl+backslash** during a session to switch.
+
+The optional [Rex](https://www.superlogical.com/rex) integration adds an **⌘⇧A** menu through a Lua script. The checkmark shows which profile is active in the focused pane. Each pane can use a different account.
 
 ```text
 Active here  ·  Codex  ·  default
@@ -12,8 +14,6 @@ Active here  ·  Codex  ·  default
    Add Claude account…
    Add Codex account…
 ```
-
-This project combines a Rex Lua action with a local terminal launcher called `cs`. It runs without a plugin marketplace or agent skill. You can also use `cs` in a regular macOS terminal.
 
 ## Install
 
@@ -31,11 +31,13 @@ cd rex-claude-accounts
 
 Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
 
-The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. It backs up changed files under `~/.local/state/claude-switch/backups`. Check for existing shell aliases and **⌘⇧A** bindings first. Use `./install.sh --no-rex` for shell-only setup.
+The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. Check for existing shell aliases and **⌘⇧A** bindings first. Use `./install.sh --no-rex` for shell-only setup.
+
+The installer stores backups under `~/.local/state/claude-switch/backups`. On install and reinstall it sets the switcher’s state, backup and configuration directories to owner-only access (`0700`). This protects local files from other ordinary macOS users. Claude profiles under the same macOS user still share the data described below.
 
 ## First switch
 
-1. Press **⌘⇧A** and choose **Add Claude account…** or **Add Codex account…**. Sign-in opens in a split. Choose a nickname such as `Personal` or `Work Account`. The saved names become `personal` and `work-account`. Use your email in the agent's sign-in flow.
+1. Run `cs add personal` or `cs add codex:work` from a shell. In Rex, you can also press **⌘⇧A** and choose **Add Claude account…** or **Add Codex account…** to sign in using a split. Choose a nickname such as `Personal` or `Work Account`. The saved names become `personal` and `work-account`. Use your email in the agent's sign-in flow.
 2. In a shell run `cs default` for Claude or `cs codex:default` for Codex. Once the prompt is idle, check `/status` and `/mcp`.
 3. Press **⌘⇧A** and select a profile. Use **Ctrl+backslash** inside a launcher session outside Rex. Save unsent text before switching.
 4. Type `/model` inside either agent to choose from the models available to that account.
@@ -111,3 +113,7 @@ The first command checks for distinct signed-in emails and the shared projects d
 4. After the third success type `/exit`. Look for the final PASS from the test script. A model reply alone does not count.
 
 Each step requires the original session or a copy linked to it by Claude's transcript metadata, the expected profile directory and a distinct MCP process. Steps two and three require the random code returned only by the previous successful tool call. If interrupted, exit and run the test again with a fresh chat. This test does not check third-party OAuth connectors. Inspect those separately with `/mcp`.
+
+## License
+
+[MIT](LICENSE)

@@ -1,6 +1,7 @@
 """Install in a temporary home. Never reload the real Rex configuration."""
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ class InstallTests(unittest.TestCase):
         self.bin = self.home / ".local/bin"
         self.init = self.home / ".config/rex/init.lua"
         self.zsh = self.home / ".zshrc"
+        self.state = self.home / ".local/state/claude-switch"
         self.init.parent.mkdir(parents=True)
         self.init.write_text("-- My bindings\n")
         self.zsh.write_text("export TEST_PICKER=1\n")
@@ -28,9 +30,39 @@ class InstallTests(unittest.TestCase):
             binary.write_text('#!/bin/sh\nexit 0\n')
             binary.chmod(0o700)
 
-    def run_install(self, *args, success=True):
-        result = subprocess.run([INSTALL, *args], env=self.env, capture_output=True, text=True)
+    def run_install(self, *args, success=True, umask=0o022):
+        result = subprocess.run([INSTALL, *args], env=self.env, capture_output=True, text=True, umask=umask)
         self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_fresh_install_keeps_state_private_with_permissive_umask(self):
+        self.run_install(umask=0)
+        subprocess.run([self.bin / "cs", "list"], env=self.env, capture_output=True, check=True, umask=0)
+        for path in (self.state, self.state / "profiles", self.state / "codex",
+                     self.state / "backups", self.home / ".config/claude-switch"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+
+    def test_shell_only_reinstall_repairs_modes_without_changing_shared_directories(self):
+        self.run_install("--no-rex")
+        backups = self.state / "backups"
+        previous = set(backups.iterdir())
+        for path in (self.state, backups, self.state.parent):
+            path.chmod(0o755)
+        self.run_install("--no-rex")
+        self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(backups.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.state.parent.stat().st_mode), 0o755)
+        self.assertEqual(set(backups.iterdir()), previous)
+
+    def test_install_refuses_linked_state_before_touching_the_target(self):
+        target = self.home / "unrelated"
+        target.mkdir()
+        target.chmod(0o755)
+        self.state.parent.mkdir(parents=True)
+        self.state.symlink_to(target)
+        self.run_install(success=False)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertFalse((self.bin / "cs").is_symlink())
 
     def test_repeat_install_and_uninstall_preserve_config_and_logins(self):
         self.run_install()

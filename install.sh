@@ -40,11 +40,14 @@ elif shortcut.exists():
 elif not args.uninstall and shutil.which("cs"):
     sys.exit("The cs command is already on PATH. Resolve the name conflict first.")
 
-# Known files from the original manual installation.
+# Only replace the shipped versions from earlier releases.
 old = {
-    launcher: "382f55653ac42ca88ec7a1a2f00587285bc6e93b3296ff3d6470b3fa126962e3",
-    interactive: "fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214",
-    picker: "bdbf0f533a481a5d4de11aa9d2bdc9dfbd45e93c1fa1fd96c19ac6216234a4f8",
+    launcher: {
+        "382f55653ac42ca88ec7a1a2f00587285bc6e93b3296ff3d6470b3fa126962e3",
+        "ed1b16d939bc85ed3c57c1426a5103a12e18a3500e222bc77a8e27c7f65fc7be",
+    },
+    interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
+    picker: {"bdbf0f533a481a5d4de11aa9d2bdc9dfbd45e93c1fa1fd96c19ac6216234a4f8"},
 }
 changes = {}
 def read(path):
@@ -62,7 +65,7 @@ def plan(path, value, mode=0o600):
 for dst in (launcher, interactive, picker) if use_rex else (launcher, interactive):
     current = read(dst)
     source = Path(dst.name).read_bytes()
-    if current is not None and current != source and hashlib.sha256(current).hexdigest() != old[dst]:
+    if current is not None and current != source and hashlib.sha256(current).hexdigest() not in old[dst]:
         sys.exit(f"{dst} has local changes. Review them before installing or removing.")
     plan(dst, None if args.uninstall else source, 0o700 if dst == launcher else 0o600)
 
@@ -78,7 +81,7 @@ def configure(path, prefix, line):
         if marker in text:
             first = text.index(marker)
             last = text.find("\nfi\n", first) + 4
-            if hashlib.sha256(text[first:last].encode()).hexdigest() != old[interactive]:
+            if hashlib.sha256(text[first:last].encode()).hexdigest() not in old[interactive]:
                 sys.exit("Review the existing Claude wrapper in .zshrc first.")
             text = text[:first] + text[last:]
     block = start + body + end
@@ -112,12 +115,35 @@ def write(path, data, mode):
     os.chmod(tmp.name, mode)
     os.replace(tmp.name, path)
 
+def private_directory(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        sys.exit(f"Cannot open private directory {path} without following links. {error}")
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            sys.exit(f"Private directory belongs to another user. Check {path}.")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
 link_before = shortcut.is_symlink()
 link_after = not args.uninstall
-if not changes and link_before == link_after:
+unchanged = not changes and link_before == link_after
+if unchanged and args.uninstall:
     sys.exit(0)
-backups = home / ".local/state/claude-switch/backups"
-backups.mkdir(parents=True, exist_ok=True, mode=0o700)
+previous_umask = os.umask(0o077)
+state = home / ".local/state/claude-switch"
+backups = state / "backups"
+private_directory(state)
+private_directory(backups)
+if not args.uninstall:
+    private_directory(interactive.parent)
+if unchanged:
+    sys.exit(0)
 backup = Path(tempfile.mkdtemp(prefix="install-", dir=backups))
 print(f"Backup at {backup}", flush=True)
 for path, (before, _, _) in changes.items():
@@ -134,6 +160,7 @@ try:
         shortcut.symlink_to("claude-switch")
     elif link_before and not link_after:
         shortcut.unlink()
+    os.umask(previous_umask)
     if zsh in changes:
         subprocess.run(["/bin/zsh", "-n", zsh], check=True)
     if use_rex and shutil.which("rex") and init.exists():
