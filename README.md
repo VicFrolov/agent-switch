@@ -1,6 +1,6 @@
 # Agent Switch
 
-Switch accounts in one macOS terminal pane with **OpenAI Codex** or **Anthropic Claude Code**. Use `/model` to change models.
+Switch **OpenAI Codex** or **Anthropic Claude Code** accounts in one or more macOS terminal panes. Use `/model` to change models.
 
 ![Animated example of switching a Claude chat from default to work in Rex](docs/agent-switch.gif)
 
@@ -15,6 +15,8 @@ A checkmark shows the active profile for this pane. Select another profile or ad
 - **Claude to Claude** — Confirm to resume your chat. Claude may ask to copy it. MCP servers may need another sign-in.
 - **New agent or Codex profile** — Choose **Start here after /exit**, then type `/exit` for a fresh chat.
 
+**Switch multiple chats…** previews this tab, this Rex session, all Rex sessions, or all managed terminals on this Mac. Claude waits for idle. Codex waits for `/exit`. [Scopes and cancellation](docs/guide.md#switch-multiple-chats)
+
 ### Terminal commands
 
 ```sh
@@ -22,6 +24,7 @@ cs                   # Open the account picker
 cs list              # List saved profiles
 cs add work          # Add a Claude account
 cs add codex:work    # Add a Codex account
+cs --switch work --scope app --preview  # Check this terminal app
 ```
 
 Press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker during a `cs` session.

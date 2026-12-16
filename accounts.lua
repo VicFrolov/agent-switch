@@ -151,6 +151,80 @@ local function open_agent(id, proc, state, choice)
   end
 end
 
+local function summary(job)
+  local items = {}
+  for i, row in ipairs(job.rows) do
+    table.insert(items, {id = "row" .. i, title = row.place, subtitle = title(row.source), detail = row.status})
+  end
+  return items
+end
+
+local function progress(job)
+  local items = summary(job)
+  if #items == 0 then
+    pick{title = "No recent group switch", items = {{id = "ok", title = "Close"}}}
+    return
+  end
+  local pending = false
+  for _, row in ipairs(job.rows) do
+    if row.status == "waiting for idle" or row.status == "idle" or row.status == "after /exit" or row.status == "queued" then
+      pending = true
+    end
+  end
+  if pending then
+    table.insert(items, {id = "cancel", title = "Cancel pending switches", subtitle = "Leaves switches already sent to Claude alone."})
+  end
+  table.insert(items, 1, {id = "refresh", title = "Refresh status", subtitle = "Reopen Group status or run cs --status later."})
+  table.insert(items, 1, {id = "ok", title = "Close"})
+  local action = pick{title = "Group switch  ·  " .. title(job.target), items = items}
+  if action == "refresh" then return progress(invoke({cli, "_group", "status"})) end
+  if action == "cancel" then return progress(invoke({cli, "_group", "cancel", job.token})) end
+end
+
+local function multiple(id, profiles)
+  local scope = pick{title = "Switch multiple chats on this Mac", items = {
+    {id = "tab", title = "This Rex tab"},
+    {id = "session", title = "This Rex session", subtitle = "All tabs and panes in this session"},
+    {id = "rex", title = "All Rex sessions"},
+    {id = "all", title = "All managed terminals", subtitle = "Includes other apps such as iTerm2 and Ghostty"},
+    {id = "status", title = "Group status", subtitle = "Review or cancel the last switch"},
+  }}
+  if not scope then return end
+  if scope == "status" then return progress(invoke({cli, "_group", "status"})) end
+  local choices = {}
+  for _, item in ipairs(profiles) do
+    local subtitle = item.name:sub(1, 6) == "codex:" and "Codex chats only · after /exit" or item.email
+    table.insert(choices, {id = item.name, title = title(item.name), subtitle = subtitle})
+  end
+  local name = pick{title = "Choose a profile to preview matching chats", items = choices}
+  if not name then return end
+  local plan = invoke({cli, "_group", scope, id, name})
+  local items = summary(plan)
+  if #items == 0 then
+    pick{title = "No matching chats", items = {{id = "ok", title = "Close",
+      subtitle = "Only managed chats on other profiles of this agent without a queued switch are eligible."}}}
+    return
+  end
+  local note = "Wait for idle. Claude may copy chats and files. Unsent text is lost."
+  if name:sub(1, 6) == "codex:" then note = "Start a new Codex chat in each pane after a clean /exit." end
+  local heading = "Switch " .. #items .. " to " .. title(name) .. "?"
+  table.insert(items, 1, {id = "no", title = "Cancel"})
+  table.insert(items, 2, {id = "yes", title = "Switch listed chats", subtitle = note})
+  if pick{title = heading, items = items} == "yes" then
+    progress(invoke({cli, "_group", scope, id, name, plan.stamp}))
+  end
+end
+
+rex.action{
+  name = "agent_switch_group",
+  title = "Switch Multiple Chats…",
+  description = "Preview a profile change for this tab, session or Mac",
+  run = function(ctx)
+    if ctx.server or not ctx.block_id then error("Run cs --switch NAME --scope rex in a shell on the host.", 0) end
+    multiple(ctx.block_id, invoke({cli, "_profiles"}))
+  end,
+}
+
 rex.action{
   name = "claude_accounts",
   title = "Agent Accounts…",
@@ -180,11 +254,14 @@ rex.action{
       table.insert(items, {id = item.name, title = prefix .. title(item.name),
         subtitle = subtitle, detail = detail})
     end
+    table.insert(items, {id = "*", title = "Switch multiple chats…", subtitle = "Preview by tab, session or Mac. Check group status."})
     table.insert(items, {id = "+", title = "Add Claude account…", subtitle = "Sign in in a split. Shares local history and settings."})
     table.insert(items, {id = "+codex", title = "Add Codex account…", subtitle = "Sign in in a split. Uses a separate Codex home."})
     local choice = pick{title = heading, items = items}
     if not choice or choice == state.profile then return end
-    if choice == "!" then
+    if choice == "*" then
+      multiple(id, state.profiles)
+    elseif choice == "!" then
       verify(id, proc)
       accounts(id, proc, "next", tostring(state.pid), state.profile)
     elseif choice == "+" or choice == "+codex" then

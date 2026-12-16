@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pane-local Claude Code and Codex profiles."""
+"""Local Claude Code and Codex profiles."""
 import contextlib
 import fcntl
 import hashlib
@@ -19,7 +19,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -27,12 +27,18 @@ PROFILES = ROOT / "profiles"
 CODEX_PROFILES = ROOT / "codex"
 CLAUDE = HOME / ".local/bin/claude"
 BLOCK = os.getenv("REX_BLOCK", "")
+CHANNEL = BLOCK or uuid.uuid4().hex
+APP = os.getenv("TERM_PROGRAM") or ("ghostty" if os.getenv("GHOSTTY_RESOURCES_DIR") else "")
 PROVIDER_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 KEY = b"\x1c"  # Ctrl+backslash
 HELP = """cs                         Pick a Claude or Codex profile here
 cs add [NICKNAME]          Pick a local nickname, then sign in with Claude
 cs list                    List saved profiles
+cs --switch NAME --scope S Preview and confirm a switch (add --preview to only list)
+                           S = tab, session, rex, app or all on this Mac
+cs --status                Show the latest group switch
+cs --cancel                Cancel pending changes from that switch
 cs resume                  Finish a handoff from a pre-existing Rex chat
 cs NAME [options]          Start Claude with a profile, e.g. cs personal -r
 cs codex:default           Start Codex with your regular Codex home
@@ -281,24 +287,27 @@ def control():
             path.unlink(missing_ok=True)
 
 
+def contact(pid, channel, selection, timeout=12):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(timeout)
+        client.connect(address(pid))
+        client.sendall(json.dumps([channel, *selection]).encode())
+        client.shutdown(socket.SHUT_WR)
+        data = json.load(client.makefile("rb"))
+        if data.get("error"):
+            raise Problem(data["error"])
+        return data
+
+
 def inspect_pane(pid, block, selection, process="", timeout=12):
-    # The Rex action supplies the foreground PID and its original block, never a global focus.
-    profiles = names()
+    # Only an explicit single-pane action may offer a manual handoff.
     details = {}
     try:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(timeout)
-            client.connect(address(pid))
-            client.sendall(json.dumps([block, *selection]).encode())
-            client.shutdown(socket.SHUT_WR)
-            data = json.load(client.makefile("rb"))
-            if data.get("error"):
-                raise Problem(data["error"])
-            details.update(data)
+        return contact(pid, block, selection, timeout)
     except (ConnectionRefusedError, FileNotFoundError):
         if process == "codex" and not selection:
             return {"profile": detect_codex(pid), "agent": "codex", "unmanaged": True}
-        records = [n for n in profiles if (folder(n) / "sessions" / f"{int(pid)}.json").is_file()]
+        records = [n for n in names() if (folder(n) / "sessions" / f"{int(pid)}.json").is_file()]
         if len(records) > 1:
             raise Problem("Multiple Claude profiles match this pane. Check /status before switching.")
         if records:
@@ -322,6 +331,10 @@ def inspect_pane(pid, block, selection, process="", timeout=12):
     return details
 
 
+def profiles():
+    return [{"name": n, "email": label(n)} for n in names() + codex_names()]
+
+
 def remote(args):
     pid, block, *selection = args
     process = ""
@@ -329,7 +342,7 @@ def remote(args):
         process = selection[1]
         selection = []
     details = inspect_pane(pid, block, selection, process)
-    details["profiles"] = [{"name": n, "email": label(n)} for n in names() + codex_names()]
+    details["profiles"] = profiles()
     print(json.dumps(details))
 
 
@@ -352,12 +365,15 @@ def request(server, name, pid, queued):
         target = None
         try:
             block, *selection = json.load(conn.makefile("rb"))
-            if not BLOCK or BLOCK != block:
+            discover = block is None and not selection and not BLOCK
+            if block != CHANNEL and not discover:
                 raise Problem("The Rex pane no longer matches.")
             if codex(name):
                 current = {"profile": name, "agent": "codex", "pid": pid}
             else:
                 current = snapshot(name, pid)
+            if discover:
+                current.update(channel=CHANNEL, app=APP)
             pending_choice = queued
             if len(selection) == 3 and selection[0] == "next":
                 _, expected_pid, choice = selection
@@ -374,6 +390,8 @@ def request(server, name, pid, queued):
                 expected_pid, sid, target = selection
                 if str(pid) != expected_pid or current["id"] != sid:
                     raise Problem("Claude changed sessions. Choose again.")
+                if queued:
+                    raise Problem("Cancel the queued switch first.")
                 prepare(name, pid, current, target)
             current["can_queue"] = True
             if pending_choice:
@@ -570,6 +588,299 @@ def parse(args):
     return keep
 
 
+# Group operations use managed sockets exclusively. Never fall back to a manual handoff.
+BATCH = ROOT / "switch.json"
+UNAVAILABLE = (Problem, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
+
+
+def rex(*args):
+    binary = shutil.which("rex")
+    if not binary and os.getenv("REX_BIN_DIR"):
+        binary = Path(os.environ["REX_BIN_DIR"]) / "rex"
+    if not binary:
+        binary = HOME / "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+        if not binary.is_file():
+            raise Problem("Rex CLI unavailable. Check PATH.")
+    env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_SESSION", "REX_SERVER")}
+    if os.getenv("REX_SERVER", "").startswith("unix:"):
+        env["REX_SERVER"] = os.environ["REX_SERVER"]
+    result = subprocess.run([binary, "--autostart=false", "--timeout", "2s", *args],
+                            capture_output=True, env=env, text=True, timeout=4)
+    if result.returncode:
+        raise Problem("Could not reach the local Rex session. " + result.stderr.strip())
+    return result.stdout
+
+
+def clean(text):
+    return "".join(c for c in text if c.isprintable())
+
+
+def windows(session):
+    view = json.loads(rex("session", "inspect", session, "--json"))
+    for i, window in enumerate(view["windows"], 1):
+        blocks = [b["block_id"] for layer in window["layers"] for b in layer["blocks"]
+                  if b.get("creator_name") == "com.superlogical.terminal"]
+        yield window["window_id"], clean(view.get("label") or session) + f" · Tab {i}", blocks
+
+
+def foreground(session, block):
+    result = json.loads(rex("block", "call", "-s", session, "-b", block, "process"))
+    return int(result["foreground"]["pid"])
+
+
+def terminals(scope, anchor):
+    if scope not in ("tab", "session", "rex", "app", "all"):
+        raise Problem("Choose a scope of tab, session, rex, app or all.")
+    if scope == "app" and BLOCK:
+        scope = "rex"
+    if scope == "app" and not APP:
+        raise Problem("Cannot identify this terminal app. Choose an explicit scope.")
+    if scope in ("app", "all"):
+        for path in ROOT.glob("*.sock"):
+            if not path.stem.isdecimal() or not path.is_socket():
+                continue
+            try:
+                state = contact(path.stem, None, [], timeout=.3)
+                if scope == "all" or state["app"] == APP:
+                    yield {"launcher": int(path.stem), "channel": state["channel"],
+                           "place": clean(state["app"] or "Terminal") + " · " + path.stem}, state
+            except UNAVAILABLE:
+                continue
+        if scope == "app":
+            return
+    try:
+        sessions = rex("ls", "--short=false", "-q").splitlines()
+    except UNAVAILABLE as error:
+        if scope == "all":
+            return
+        raise Problem(f"Cannot list local Rex sessions. {error}")
+    found = False
+    for session in sessions:
+        try:
+            tabs = list(windows(session))
+        except UNAVAILABLE:
+            continue
+        if scope in ("session", "tab") and not any(anchor in blocks for _, _, blocks in tabs):
+            continue
+        found = True
+        for window, title, blocks in tabs:
+            if scope == "tab" and anchor not in blocks:
+                continue
+            for block in blocks:
+                try:
+                    launcher = foreground(session, block)
+                    if not Path(address(launcher)).is_socket():
+                        continue
+                    state = contact(launcher, block, [], timeout=.4)
+                    yield {"session": session, "window": window, "channel": block, "launcher": launcher,
+                           "place": title + " · " + block[-6:]}, state
+                except UNAVAILABLE:
+                    continue
+    if scope in ("session", "tab") and not found:
+        raise Problem("Open the picker or run this command inside the intended local Rex session.")
+
+
+def preview(scope, anchor, target):
+    if target not in names() + codex_names():
+        raise Problem("Choose a saved profile from cs list.")
+    rows = []
+    for location, state in terminals(scope, anchor):
+        source = state.get("profile")
+        if not source or not state.get("can_queue") or codex(source) != codex(target):
+            continue
+        if source == target or state.get("queued"):
+            continue
+        if codex(target):
+            status = "after /exit"
+        elif not state.get("id"):
+            continue
+        else:
+            status = "idle" if state.get("idle") else "waiting for idle"
+        rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status))
+    rows.sort(key=lambda row: row["launcher"])
+    identities = [{k: v for k, v in row.items() if k != "status"} for row in rows]
+    stamp = hashlib.sha256(json.dumps([scope, target, identities], sort_keys=True).encode()).hexdigest()
+    return {"target": target, "scope": scope, "rows": rows, "stamp": stamp}
+
+
+def verify_location(row):
+    if "session" in row:
+        session, block = row["session"], row["channel"]
+        if not any(w == row["window"] and block in blocks for w, _, blocks in windows(session)):
+            raise Problem("Pane moved.")
+        if foreground(session, block) != row["launcher"]:
+            raise Problem("Pane changed.")
+
+
+def advance(row, target, cancel=False):
+    launcher, channel = row["launcher"], row["channel"]
+    try:
+        state = contact(launcher, channel, [], timeout=1)
+    except UNAVAILABLE:
+        # Claude can briefly have no session record during a restart.
+        if row["status"] == "requested" and time.time() < row["check_until"]:
+            return "requested"
+        raise
+    if state["pid"] != row["child"] or state["profile"] != row["source"] or state.get("id") != row["chat"]:
+        if state["profile"] == target and row["status"] in ("requested", "queued"):
+            return "switched" if row["chat"] == state.get("id") else "check chat copy"
+        return "skipped · chat changed"
+    if row["status"] == "queued":
+        if state.get("queued") != target:
+            return "queue changed"
+        if not cancel:
+            return "queued"
+        contact(launcher, channel, ["next", str(row["child"]), row["source"]])
+        return "cancelled"
+    if row["status"] == "requested":
+        return "requested" if time.time() < row["check_until"] else "unconfirmed · check pane"
+    if state.get("queued"):
+        return "skipped · another switch queued"
+    if codex(target):
+        verify_location(row)
+        contact(launcher, channel, ["next", str(row["child"]), target])
+        return "queued"
+    if not state.get("idle"):
+        return "waiting for idle"
+    if row["status"] != "idle":
+        return "idle"
+    if not resume_args(row["chat"]):
+        return "skipped · no saved messages"
+    verify_location(row)
+    # The launcher rechecks the exact child, ID and idle state after checking the destination login.
+    contact(launcher, channel, [str(row["child"]), row["chat"], target])
+    row["check_until"] = time.time() + 90
+    return "requested"
+
+
+@contextlib.contextmanager
+def batch_lock():
+    with (ROOT / "switch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield json.loads(BATCH.read_text()) if BATCH.is_file() else None
+
+
+def save_batch(job):
+    path = BATCH.with_suffix(".tmp")
+    path.write_text(json.dumps(job))
+    path.replace(BATCH)
+
+
+PENDING = ("idle", "waiting for idle", "after /exit")
+
+
+def has_pending(job):
+    return any(r["status"] in PENDING for r in job["rows"])
+
+
+def update_row(job, row, cancel=False):
+    try:
+        row["status"] = advance(row, job["target"], cancel)
+    except Problem as error:
+        row["status"] = "skipped · " + clean(str(error))
+    except UNAVAILABLE:
+        # A lost reply may mean the launcher has already restarted. Never retry a switch.
+        row["status"] = "unconfirmed · check pane"
+
+
+def follow(token):
+    while True:
+        with batch_lock() as job:
+            if not job or job["token"] != token:
+                return
+            indices = [i for i, r in enumerate(job["rows"]) if r["status"] in PENDING + ("requested",)]
+            if not indices:
+                return
+        for index in indices:
+            with batch_lock() as job:
+                if not job or job["token"] != token:
+                    return
+                row = job["rows"][index]
+                if row["status"] in PENDING + ("requested",):
+                    before = row["status"]
+                    if before in PENDING and time.time() >= job["until"]:
+                        row["status"] = "expired"
+                    else:
+                        update_row(job, row)
+                    if row["status"] != before:
+                        save_batch(job)
+        time.sleep(2)
+
+
+def batch_status(cancel=False, token=None):
+    with batch_lock() as job:
+        if not job:
+            return {"rows": []}
+        if token and token != job["token"]:
+            raise Problem("The group changed. Check its status again.")
+        for row in job["rows"]:
+            if row["status"] in ("queued", "requested"):
+                update_row(job, row, cancel)
+            elif row["status"] in PENDING:
+                if cancel:
+                    row["status"] = "cancelled"
+                elif time.time() >= job["until"]:
+                    row["status"] = "expired"
+        save_batch(job)
+        return job
+
+
+def start_batch(plan, stamp):
+    if plan["stamp"] != stamp or not plan["rows"]:
+        raise Problem("The chats changed. Preview the group again.")
+    with batch_lock() as old:
+        if old and has_pending(old) and time.time() < old["until"]:
+            raise Problem("A group switch is pending. Use cs --status or cs --cancel first.")
+        plan.update(token=uuid.uuid4().hex, until=time.time() + 3600)
+        for row in plan["rows"]:
+            if row["chat"]:
+                row["status"] = "waiting for idle"
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", plan["token"]],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        save_batch(plan)
+        return plan
+
+
+def show_batch(plan):
+    if not plan["rows"]:
+        print("No matching chats.")
+        return
+    print(f'{len(plan["rows"])} managed chat(s) → {plan["target"]} ({plan["scope"]})')
+    for row in plan["rows"]:
+        print(f'  {row["place"]} · {row["source"]} · {row["status"]}')
+
+
+def groups(args):
+    if args[0] == "_follow":
+        return follow(args[1])
+    if args[0] == "_group":
+        if args[1] in ("status", "cancel"):
+            job = batch_status(args[1] == "cancel", *args[2:])
+        else:
+            job = preview(*args[1:4])
+            if len(args) == 5:
+                job = start_batch(job, args[4])
+        print(json.dumps(job))
+    elif args in (["--status"], ["--cancel"]):
+        show_batch(batch_status(args == ["--cancel"]))
+    elif (len(args) >= 4 and args[0] == "--switch" and args[2] == "--scope"
+          and args[4:] in ([], ["--preview"])):
+        plan = preview(args[3], BLOCK, args[1])
+        show_batch(plan)
+        if not plan["rows"] or args[4:]:
+            return
+        if codex(args[1]):
+            print("Each Codex pane will start a new chat after a clean /exit.")
+        else:
+            print("Claude restarts when idle. Unsent text is lost. Chats and file contents may be shared.")
+        if input("Switch these chats [y/N] ").lower() == "y":
+            start_batch(preview(args[3], BLOCK, args[1]), plan["stamp"])
+            print("Started. Run cs --status to check progress or cs --cancel to stop pending changes.")
+    else:
+        raise Problem("Use cs --switch NAME --scope tab|session|rex|app|all [--preview].")
+
+
 def main(args):
     implicit = args[:1] == ["_claude"]
     if args == ["--version"]:
@@ -600,8 +911,12 @@ def main(args):
     elif args == ["list"]:
         for name in names() + codex_names():
             print(name if codex(name) else f"{name}   {label(name)}")
+    elif args[0] in ("--switch", "--status", "--cancel", "_group", "_follow"):
+        return groups(args)
     elif args[0] == "_rex":
         remote(args[1:])
+    elif args == ["_profiles"]:
+        print(json.dumps(profiles()))
     elif args == ["_panes"]:
         open_panes()
     elif args[0] == "_nickname":

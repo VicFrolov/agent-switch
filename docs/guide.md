@@ -41,6 +41,36 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 **Already in a chat when you installed?** Older sessions keep their original launcher. For an unmanaged Claude chat, select the destination Claude profile first. If prompted, type `/exit`, then `cs resume` in the same pane and directory within 15 minutes. To change agents from a session without a launcher, exit to the shell and run the command shown in the picker. For example, run `cs codex:default`. A Rex pane launched directly without a shell can close on exit. Use a split in that case.
 
+## Switch multiple chats
+
+In Rex, press **⌘⇧A → Switch multiple chats…** or search for **Switch Multiple Chats…** in the command palette. Pick a scope and destination profile. Review the list before you confirm. Selecting a profile directly in **Agent Accounts…** still affects just one pane.
+
+From a shell, replace `work` with a saved nickname. Omit `--preview` to review and confirm.
+
+```sh
+cs --switch work --scope session --preview
+cs --switch work --scope app
+cs --switch codex:work --scope rex
+cs --status
+cs --cancel
+```
+
+| Scope | Chats included |
+| --- | --- |
+| `tab` | Panes in the current Rex tab |
+| `session` | All tabs in the current Rex session |
+| `rex` | All local Rex sessions |
+| `app` | The current terminal app, identified by `TERM_PROGRAM` outside Rex, including iTerm2 and Ghostty |
+| `all` | All reachable managed terminals for this user on this Mac |
+
+Only listed chats of the chosen agent participate. The switcher skips unmanaged panes, the destination profile and existing queues. After an upgrade, relaunch older non-Rex chats through `cs` to make them discoverable. The switch applies once. New chats keep their usual defaults.
+
+- **Claude** waits up to an hour for idle. Finish any approval prompts yourself. Save drafts before confirming. The launcher checks the original chat and resumes its saved ID in place. Blank chats are skipped. A copy prompt or MCP sign-in may still need your attention.
+- **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
+- **Group status** or `cs --status` shows the latest group. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
+
+**Two Macs** viewing the same Rex session see the same running panes. Independent sessions on a second Mac need their own installation and sign-ins. Run the command in a shell on the machine hosting those chats. The switcher does not sync accounts, history or credentials between machines.
+
 ## Terminal commands
 
 ```sh

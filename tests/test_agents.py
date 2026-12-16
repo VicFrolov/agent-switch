@@ -122,6 +122,76 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(launches[1][1], ["--resume", first["id"], "--model", "claude-test"])
         self.assertEqual(launches[2:], [[".codex", []], [".claude", []]])
 
+    def launch_app(self, name="default"):
+        self.env.pop("REX_BLOCK")
+        self.env["TERM_PROGRAM"] = "ghostty"
+        self.launch(name)
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            if (self.home / "launches").exists():
+                return
+            time.sleep(.05)
+        self.fail("Agent did not launch")
+
+    def group(self, *args):
+        return json.loads(self.invoke("_group", *args).stdout)
+
+    def wait_status(self, expected):
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            job = self.group("status")
+            if job["rows"][0]["status"] == expected:
+                return job
+            time.sleep(.1)
+        self.fail(f"Expected {expected}, got {job}")
+
+    def test_terminal_scope_and_idle_gate(self):
+        self.launch_app()
+        self.env["TERM_PROGRAM"] = "iTerm.app"
+        self.assertEqual(self.group("app", "", "work")["rows"], [])
+        self.env["TERM_PROGRAM"] = "ghostty"
+        plan = self.group("app", "", "work")
+        row, = plan["rows"]
+        record = self.home / ".claude/sessions" / (str(row["child"]) + ".json")
+        data = json.loads(record.read_text())
+        record.write_text(json.dumps(dict(data, status="blocked")))
+        self.assertIn("waiting for idle", self.invoke("--switch", "work", "--scope", "app", "--preview").stdout)
+        self.assertFalse(self.group("status")["rows"])
+        self.group("app", "", "work", plan["stamp"])
+        time.sleep(2.3)
+        self.assertEqual(self.group("status")["rows"][0]["status"], "waiting for idle")
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
+        record.write_text(json.dumps(data))
+        self.wait_status("switched")
+        self.assertEqual(self.group("app", "", "work")["rows"], [])
+        self.assertEqual(self.group("app", "", "default")["rows"][0]["chat"], row["chat"])
+
+    def test_group_rejects_changed_preview_and_stale_cancel(self):
+        self.launch_app()
+        plan = self.group("app", "", "work")
+        self.assertNotEqual(self.invoke("_group", "app", "", "work", "stale", check=False).returncode, 0)
+        self.assertFalse(self.group("status")["rows"])
+        job = self.group("app", "", "work", plan["stamp"])
+        self.assertNotEqual(self.invoke("_group", "cancel", "stale", check=False).returncode, 0)
+        self.assertEqual(self.group("cancel", job["token"])["rows"][0]["status"], "cancelled")
+        self.assertEqual(self.group("app", "", "work")["stamp"], plan["stamp"])
+
+    def test_group_codex_queues_without_interrupting_and_can_cancel(self):
+        (self.home / ".local/state/claude-switch/codex/work").mkdir(parents=True)
+        self.launch_app("codex:default")
+        self.assertFalse(self.group("app", "", "work")["rows"])
+        plan = self.group("app", "", "codex:work")
+        self.group("app", "", "codex:work", plan["stamp"])
+        self.wait_status("queued")
+        self.assertFalse(self.group("app", "", "codex:work")["rows"])
+        self.assertIn("cancelled", self.invoke("--cancel").stdout)
+        self.group("app", "", "codex:work", plan["stamp"])
+        self.wait_status("queued")
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
+        os.write(self.master, b"/exit\n")
+        self.wait_status("switched")
+        self.assertIn("codex/work", (self.home / "launches").read_text())
+
     def test_codex_homes_and_failed_exit(self):
         self.invoke("add", "codex:work")
         self.assertNotEqual(self.invoke("add", "codex:work", check=False).returncode, 0)

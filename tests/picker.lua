@@ -38,6 +38,15 @@ local stub = {
       local list = rex.json.decode(opts.stdin)
       assert(#list == 1 and list[1].block == other and list[1].pid == 7)
       data = {[other] = "personal"}
+    elseif argv[2] == "_group" then
+      if argv[3] == "cancel" then assert(argv[4] == "group-token") end
+      if argv[3] ~= "status" and argv[3] ~= "cancel" then
+        assert(argv[3] == "session" and argv[4] == here and argv[5] == "personal")
+      end
+      data = {stamp = "preview", token = "group-token", target = "personal", rows = {
+        {place = "Test", source = "default", status = "waiting for idle"},
+      }}
+      if argv[6] or argv[3] == "cancel" then command = argv end
     elseif argv[2] == "_nickname" then
       assert(argv[3] == "codex" and opts.stdin == "Team")
       data = {name = "codex:team"}
@@ -113,6 +122,12 @@ assert(split.layout.options.command[6] == "add" and split.layout.options.command
 codex.queued = "personal"
 open(codex, "!")
 assert(command[7] == "codex:default")
+open(claude, "*", "session", "personal", "no")
+assert(not command and not split and not paste)
+open(claude, "*", "session", "personal", "yes", "ok")
+assert(command[6] == "preview" and not split and not paste)
+open(claude, "*", "status", "refresh", "cancel", "ok")
+assert(command[3] == "cancel" and command[4] == "group-token")
 stale = true
 local ok, reason = pcall(open, claude, "personal", "yes")
 assert(not ok and reason:find("pane changed") and not command)
