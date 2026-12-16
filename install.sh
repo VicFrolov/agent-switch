@@ -28,6 +28,14 @@ picker = config / "rex/accounts.lua"
 use_rex = not args.no_rex and (shutil.which("rex") or args.uninstall)
 if sys.version_info < (3, 9):
     sys.exit("Python 3.9 or later is required.")
+# Edit a linked .zshrc, such as one kept in a dotfiles repository, where it lives.
+if zsh.is_symlink():
+    try:
+        zsh = zsh.resolve(strict=True)
+    except (OSError, RuntimeError):
+        sys.exit(f"{home / '.zshrc'} links to a missing file. Fix the link first.")
+    if not zsh.is_file():
+        sys.exit(f"{home / '.zshrc'} must link to a regular file.")
 if not args.uninstall and not os.access(bin_dir / "claude", os.X_OK):
     sys.exit("Install Claude Code at ~/.local/bin/claude first.")
 if not args.uninstall and not (home / ".claude/projects").is_dir():

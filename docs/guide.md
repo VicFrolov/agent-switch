@@ -19,7 +19,7 @@ Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone.
 
 Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
 
-The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. Check for existing shell aliases and **⌘⇧A** bindings first.
+The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integration and, when Rex is available, `~/.config/rex/accounts.lua`. It adds marked sections to `~/.zshrc` and `~/.config/rex/init.lua` and checks the configuration. If `~/.zshrc` is a symlink, such as one kept in a dotfiles repository, the installer edits the file it points to and keeps the link. Check for existing shell aliases and **⌘⇧A** bindings first.
 
 The installer stores backups under `~/.local/state/claude-switch/backups`. On install and reinstall it sets the switcher’s state, backup and configuration directories to owner-only access (`0700`). This protects local files from other ordinary macOS users. Claude profiles under the same macOS user still share the data described below.
 

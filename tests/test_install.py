@@ -81,6 +81,29 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.init.read_text(), "-- My bindings\n")
         self.assertEqual(self.zsh.read_text(), "export TEST_PICKER=1\n")
 
+    def test_linked_zshrc_is_edited_in_place_and_stays_linked(self):
+        dotfiles = self.home / "dotfiles/zsh"
+        dotfiles.mkdir(parents=True)
+        target = dotfiles / "zshrc"
+        self.zsh.rename(target)
+        self.zsh.symlink_to(target)
+        self.run_install()
+        self.assertTrue(self.zsh.is_symlink())
+        self.assertEqual(self.zsh.resolve(), target.resolve())
+        self.assertEqual(target.read_text().count("interactive.zsh"), 1)
+        self.assertTrue((self.bin / "cs").is_symlink())
+        self.run_install("--uninstall")
+        self.assertTrue(self.zsh.is_symlink())
+        self.assertEqual(target.read_text(), "export TEST_PICKER=1\n")
+
+    def test_dangling_zshrc_link_stops_before_any_change(self):
+        self.zsh.unlink()
+        self.zsh.symlink_to(self.home / "missing")
+        self.run_install(success=False)
+        self.assertFalse((self.home / "missing").exists())
+        self.assertFalse((self.bin / "cs").is_symlink())
+        self.assertEqual(self.init.read_text(), "-- My bindings\n")
+
     def test_roll_back_on_invalid_rex_config(self):
         (self.bin / "rex").write_text("#!/bin/sh\nexit 1\n")
         self.run_install(success=False)
