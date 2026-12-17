@@ -92,7 +92,7 @@ cs --cancel
 
 Only listed chats of the chosen agent participate. The switcher skips unmanaged panes, the destination profile and existing queues. After an upgrade, relaunch older non-Rex chats through `cs` to make them discoverable. The switch applies once. New chats keep their usual defaults.
 
-- **Claude** waits up to an hour for idle. Finish any approval prompts yourself. Save drafts before confirming. The launcher checks the original chat and resumes its saved ID in place. Blank chats are skipped. A copy prompt or MCP sign-in may still need your attention.
+- **Claude** waits up to an hour for idle. Finish any approval prompts yourself. Save drafts before confirming. The launcher checks the original chat and resumes its saved ID in place. Blank chats are skipped. A [copy prompt](#claude-account-prompts) or MCP sign-in may still need your attention.
 - **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
 - Open the pending row in **Agent Accounts…** to review progress. Run `cs --status` to see the latest group even after it finishes. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
 
@@ -140,9 +140,33 @@ cs personal --model MODEL    # Launch Claude with a specific model ID
 
 In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
 
+## Claude account prompts
+
+**The picker confirms which chats to switch.** Claude separately checks whether the destination account can receive each conversation, including the files Claude read. Agent Switch leaves that check enabled by default.
+
+If Claude says the session belongs to another account, verify the destination before choosing **Copy … and continue**. At **Copy this session**, choose **Continue** to share the history or **Go Back** to stop. A copy can get a new session ID.
+
+### For two trusted accounts
+
+Choose **Don’t ask again** if Claude offers it for the accounts shown. The [Claude Code team describes this choice](https://github.com/anthropics/claude-code/issues/113656) for a specific direction. Switching back may prompt separately.
+
+### For new panes
+
+[Claude Code 2.1.339](https://github.com/anthropics/claude-code/releases/tag/v2.1.339) added an environment variable to disable the account dialog. To try it in one new launcher, run this at the shell prompt.
+
+```sh
+CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 cs default
+```
+
+That launcher passes the setting to Claude when it restarts after a switch. This applies to **any destination account** in that launcher. Exit and launch `cs default` normally to use your usual settings again.
+
+To use it in **all new interactive zsh shells**, add `export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` to `~/.zshrc` on each Mac and open new panes. This also affects Claude outside Agent Switch. Only do this if every account you use there can receive your chats and file contents. To undo it, remove the line and start fresh shells.
+
+**Already running chats** keep their original environment. Setting the variable on `cs --switch` cannot change other launchers or answer prompts already on screen. Group review, workspace trust and MCP approvals are separate. The [`--allow-account-switch` flag](https://code.claude.com/docs/en/cli-reference) applies to noninteractive `claude -p` runs.
+
 ## What carries over
 
-- **Claude to Claude** uses the current chat ID. Claude Code 2.1.347 may offer **Copy to … and continue** followed by **Continue**. Only accept if that account can see the chat and the contents of files Claude read. A copy gets a new ID. Resume the latest copy to keep subsequent turns. A blank prompt may start fresh.
+- **Claude to Claude** resumes the current chat by ID. If [Claude makes a copy](#claude-account-prompts), resume the latest copy to keep subsequent turns. A blank prompt may start fresh.
 - **Connections** restart with the agent. Local MCP servers can reconnect. OAuth services, workspace trust and account-specific connectors may need approval or sign-in again. Unsent text and running tasks do not transfer.
 - **Claude storage** uses separate sign-in directories. Existing project histories, plans, file history, tasks, skills, commands, agents, rules, plugins, settings, keybindings and CLAUDE.md can be linked back to `~/.claude`. Editing shared files affects both profiles.
 - **Codex storage** uses `~/.codex` for the default and a separate [CODEX_HOME](https://developers.openai.com/codex/config-advanced/) per added profile. Each has its own local chat history, user configuration and login flow. The picker uses profile nicknames. It does not read Codex tokens. Project rules, the working directory, shell environment and machine-level integrations can still be shared.
