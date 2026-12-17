@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -1210,8 +1210,8 @@ def preview(scope, anchor, target):
         if not source or codex(source) != codex(target) or source == target:
             continue
         if not state.get("can_queue") or state.get("queued"):
-            reason = "already queued" if state.get("queued") else "outside cs · use This pane"
-            skipped.append((location.get("session"), f"Pane {location['channel'][-6:]} · {reason}"))
+            reason = "already queued" if state.get("queued") else "started outside cs · switch in that pane first"
+            skipped.append((location.get("session"), f"Skipped pane {location['channel'][-6:]} · {reason}"))
             continue
         if codex(target):
             status = "after /exit"

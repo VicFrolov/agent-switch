@@ -45,6 +45,11 @@ local stub = {
       if question.draft then
         assert(question.draft == "Review me" and (answer == "" or answer == "copied"))
         if state.editorFailure then return {ok = false} end
+      elseif question.review then
+        assert(answer == "" or answer == "back" or (answer == "yes" and question.confirm))
+        for _, item in ipairs(question.items) do
+          assert(item.id:match("^row") or item.id:match("^note"))
+        end
       elseif answer ~= "" then
         local found = false
         for _, item in ipairs(question.items) do if item.id == answer then found = true end end
@@ -67,11 +72,12 @@ local stub = {
       assert(not (state.id and argv[5]:sub(1, 6) == "codex:"))
       assert(not (state.agent == "codex" and argv[5]:sub(1, 6) ~= "codex:"))
       assert(argv[3] == here and argv[4] == "session")
-      local row = {place = "Test", source = "default", status = "waiting for idle", child = 9, chat = "chat"}
+      local row = {place = "Test", channel = here, source = "default", status = "waiting for idle", child = 9, chat = "chat"}
       data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
       data.connected = state.connected
       if state.onlySession then data.rex.rows = data.session.rows end
+      if state.onlyOther then data.session.rows = data.pane.rows end
       if state.onlyPane then
         data.session.rows = data.pane.rows
         data.rex.rows = data.pane.rows
@@ -83,7 +89,7 @@ local stub = {
     elseif argv[2] == "_group" then
       if argv[3] == "cancel" then assert(argv[4] == "group-token") end
       if argv[3] ~= "status" and argv[3] ~= "cancel" then
-        assert((argv[3] == "session" or argv[3] == "pane" or argv[3] == "connected") and argv[4] == here and argv[5] == "personal")
+        assert((argv[3] == "session" or argv[3] == "rex" or argv[3] == "pane" or argv[3] == "connected") and argv[4] == here and argv[5] == "personal")
       end
       data = {stamp = "preview", token = "group-token", target = "personal", rows = {
         {place = "Test", source = "default", status = "waiting for idle"},
@@ -178,9 +184,12 @@ assert(split.layout.options.command[6] == "add" and split.layout.options.command
 codex.queued = "personal"
 open(codex, "!")
 assert(command[7] == "codex:default")
-open(claude, "personal", "session", "no")
-assert(questions[2].items[1].id == "pane")
-assert(questions[2].items[2].detail == "2 chats" and questions[2].items[3].detail == "3 chats")
+open(claude, "personal", "session", "back")
+assert(questions[2].items[1].title == "Switch just this chat")
+assert(questions[2].items[2].title == "Review 2 chats in this session")
+assert(questions[2].items[3].title == "Review 3 chats on this Mac")
+assert(questions[3].items[1].title == "Back to choices" and questions[3].items[2].title == "Switch 2 chats")
+assert(questions[4].items[1].id == "session")
 assert(not command and not split and not paste)
 open(claude, "personal", "session", "yes")
 assert(command[6] == "preview" and not split and not paste)
@@ -189,12 +198,12 @@ open(claude, "personal", "pane")
 assert(command[3] == "pane" and command[6] == "preview")
 claude.idle = true
 assert(scopes.claude == "pane")
-open(claude, "personal", "session", "no")
+open(claude, "personal", "session")
 assert(scopes.claude == "pane")
 open(claude, "personal", "session", "yes")
 assert(scopes.claude == "session" and scopes.codex == "pane")
 open(claude, "personal")
-assert(questions[2].items[1].id == "session" and questions[2].items[1].title:find("✓", 1, true))
+assert(questions[2].items[1].id == "session" and not questions[2].items[1].title:find("✓", 1, true))
 open(claude, "codex:default", "pane")
 assert(scopes.claude == "session" and scopes.codex == "pane")
 open(codex, "codex:team")
@@ -204,24 +213,32 @@ open(claude, "@pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
 claude.native, codex.native = true, true
 claude.onlySession = true
-open(claude, "personal", "rex", "no")
-assert(questions[2].selectedID == "session")
-for i, key in ipairs({"pane", "session", "rex"}) do
-  local row = questions[2].items[i]
-  assert(row.id == key and row.scope)
-  if i > 1 then assert(row.detail == "2 chats") end
-end
+open(claude, "personal", "session", "")
+assert(questions[2].selectedID == "session" and #questions[2].items == 2)
+assert(questions[2].items[2].title == "Review 2 chats on this Mac")
+assert(questions[3].review and questions[3].confirm == "Switch 2 chats")
+assert(questions[3].hint:find("Save drafts") and #questions[3].items == 2)
+assert(questions[3].items[1].subtitle:find("This chat"))
 assert(not command and not split and scopes.claude == "session")
+scopes.claude = "rex"
+open(claude, "personal", "rex", "yes")
+assert(questions[2].selectedID == "rex" and #questions[2].items == 2)
+assert(command[3] == "rex" and command[6] == "preview" and scopes.claude == "rex")
 claude.onlySession = nil
+claude.onlyOther = true
+open(claude, "personal")
+assert(#questions[2].items == 2 and questions[2].items[2].title == "Review 3 chats on this Mac")
+claude.onlyOther = nil
+scopes.claude = "session"
 claude.onlyPane = true
 open(claude, "personal")
 assert(#questions[2].items == 1 and questions[2].items[1].id == "pane" and questions[2].hint)
 assert(not command and not split)
 claude.onlyPane = nil
 open(codex, "codex:team")
-assert(questions[2].items[1].scope and questions[2].items[1].title == "This pane")
+assert(questions[2].items[1].title == "Switch just this pane")
 open(claude, "codex:default", "handoff")
-for _, row in ipairs(questions[2].items) do assert(not row.scope) end
+for _, row in ipairs(questions[2].items) do assert(not row.title:find("Review ")) end
 assert(not command and not split and not paste and #questions == 3)
 assert(questions[2].selectedID == "split" and questions[2].items[2].id == "handoff")
 open(claude, "codex:default", "handoff", "copied")
@@ -233,11 +250,13 @@ assert(scopes.claude == "session" and scopes.codex == "pane")
 open(claude, "personal")
 for _, row in ipairs(questions[2].items) do assert(row.id ~= "handoff") end
 claude.connected = true
-open(claude, "personal", "connected", "no")
-assert(not command and not split and questions[3].items[3].title:find("Offline"))
+open(claude, "personal", "connected", "back")
+assert(not command and not split and questions[3].items[1].title:find("Offline"))
+assert(questions[3].review and questions[3].confirm == "Switch 1 chat")
+assert(questions[4].selectedID == "connected" and scopes.claude == "session")
 claude.noPeers = true
 open(claude, "personal", "connected", "back")
-assert(not command and questions[3].items[1].id == "back")
+assert(not command and questions[3].review and not questions[3].confirm and #questions == 4)
 claude.noPeers = nil
 open(claude, "personal", "connected", "yes", "ok")
 assert(command[3] == "connected" and command[6] == "preview" and scopes.claude == "connected")

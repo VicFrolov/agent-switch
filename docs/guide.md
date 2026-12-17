@@ -39,9 +39,9 @@ For an older release without this command, run `git pull --ff-only && ./install.
 | What you choose | What happens |
 | --- | --- |
 | The checked profile | The current chat stays put. If other chats can switch to this profile, you can choose a group. |
-| Another Claude profile while using Claude | Choose **This pane** to resume here. A managed busy chat waits for idle. Claude can ask you to copy the conversation. |
+| Another Claude profile while using Claude | Choose **Switch just this chat** to resume here. A managed busy chat waits for idle. Claude can ask you to copy the conversation. |
 | A different agent | Focus an existing chat or open a split to keep the original chat and its connections running. **Start here after /exit** opens a separate chat in the same folder. |
-| A different Codex profile | Choose **This pane**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
+| A different Codex profile | Choose **Switch just this pane**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
 | **Go to existing chat** | Focus that profile's existing pane in this Rex session. The chat keeps its history and live connections. |
 | **Start in a split** | Open a second pane beside this one and keep both agents running. |
 | A profile from zsh or bash | A shell has no active account. Choose **Paste** at an empty prompt, review the command, and press Return. |
@@ -58,9 +58,15 @@ Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain 
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. When every eligible chat is in this session, both group choices show the same count. A group appears when it includes another eligible chat. Review the list and confirm.
+Press **⌘⇧A** and pick the destination account. **Switch just this chat** (Claude) or **Switch just this pane** (Codex) affects the current pane only.
 
-The checkmark on the second screen shows the selected scope. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first. If that choice is unavailable, the first available option is highlighted. Cancelling leaves your preference unchanged. Group switches still require confirmation.
+**Review** shows which chats will switch. For example, if two chats are in this session and one more is in another session, you’ll see **Review 2 chats in this session** and **Review 3 chats on this Mac**. If both cover the same chats, you only see one choice.
+
+<img src="choose-chats.png" alt="Switch this chat or review two chats in this session, three on this Mac, or connected Macs" width="560">
+
+Check the list, then click **Switch 3 chats** or press **⌘Return** in the native panel. Use **←** to go back or **Esc** to close. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first.
+
+<img src="review-chats.png" alt="Review the three chats that will switch and the skipped pane before confirming" width="560">
 
 A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. [Handoffs](#hand-off-between-agents) apply to one chat at a time.
 
@@ -94,15 +100,15 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 Install Agent Switch 0.8 or later on each Mac. Run `rex hosts check` on the Mac you plan to switch from. Each remote Mac needs an open Rex pane and its own sign-in. Use `cs add work` or `cs add codex:work` to add a missing profile and `cs login default` to sign in to the default Claude profile.
 
-- **All Rex sessions** stays on the Mac hosting the chats.
-- **All connected Macs** checks the other hosts configured on the Mac running the picker. Choose this option from a local Rex pane or run `cs --switch work --scope connected --preview`. Check the machine names, pane IDs and any skips. To confirm in a shell, rerun without `--preview` and answer **y**. A switch needs at least one matching remote chat.
+- **Review … on this Mac** covers Rex sessions on the Mac hosting the chats.
+- **Review connected Macs** checks the other hosts configured on the Mac running the picker. Choose this option from a local Rex pane or run `cs --switch work --scope connected --preview`. Check the machine names, pane IDs and any skips. To confirm in a shell, rerun without `--preview` and answer **y**. A switch needs at least one matching remote chat.
 - From a **remote pane**, **⌘⇧A** opens a temporary split on the host Mac. Its menu uses the host’s own profiles, sessions and configured hosts. Press Return without a selection to close it.
 
 Only same-agent profiles with the same nickname and verified email participate. The switcher compares email hashes. The Rex connection carries profile names, host and pane identifiers, switch requests and status. Each Mac keeps its own credentials, chat history, and MCP connections. Review the listed chats before confirming. Offline hosts, missing profiles and login mismatches appear in the preview.
 
 Each Mac handles its own queue. A disconnect can leave some hosts switched and others pending. Check `cs --status` or run `cs --cancel` on the initiating Mac. Check the affected Mac directly if it cannot be reached. Cancellation stops pending work only. New panes and reconnecting hosts are never added to an approved switch.
 
-**Missing Claude pane?** A pane started outside `cs` has no launcher to restart it. In that pane, press **⌘⇧A**, choose a different Claude account and **This pane**, then follow the prompt to run `/exit` and `cs resume` in the same pane within 15 minutes. For new chats, start with `cs default` or `cs work`.
+**Missing Claude pane?** A pane started outside `cs` has no launcher to restart it. In that pane, press **⌘⇧A**, choose a different Claude account and **Switch just this chat**, then follow the prompt to run `/exit` and `cs resume` in the same pane within 15 minutes. For new chats, start with `cs default` or `cs work`.
 
 ## Account usage
 
