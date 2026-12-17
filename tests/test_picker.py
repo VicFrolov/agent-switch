@@ -156,6 +156,52 @@ class PickerTests(unittest.TestCase):
             with self.assertRaises(cli["Problem"]):
                 cli["preview"]("session", "missing", "work")
 
+    def test_hosted_picker_checks_the_original_pane_before_confirming(self):
+        cli = self.cli["hosted_picker"].__globals__
+        tabs = [("w", "Main", ["anchor", "menu", "other"])]
+        source = dict(profile="default", id="chat", pid=100, can_queue=True, idle=True)
+        row = dict(channel="anchor", launcher=10, session="session", source="default", child=100,
+                   chat="chat", place="Main", status="idle")
+        rows = [row, dict(row, channel="other", launcher=11, child=101, chat="other", place="Second")]
+        plans = {s: cli["plan_for"](s, "work", rows[:1] if s == "pane" else rows.copy()) for s in cli["SCOPES"]}
+
+        def select(inputs, pids):
+            with patch("builtins.input", side_effect=inputs), patch.dict(
+                cli, BLOCK="menu", windows=lambda s: tabs, foreground=lambda s, b: next(pids),
+                inspect_pane=lambda *a: source, scope_plans=lambda *a: plans,
+                preview=lambda scope, anchor, target: plans[scope],
+            ), contextlib.redirect_stdout(io.StringIO()) as output:
+                cli["hosted_picker"]("session", "anchor", "10")
+            return output.getvalue()
+
+        started = []
+        with patch.dict(cli, start_batch=lambda plan, stamp: started.append((plan["scope"], stamp))):
+            output = select(["work", "2", "n"], iter([10, 10]))
+            self.assertIn("Remote Mac", output)
+            self.assertIn("This Rex session", output)
+            self.assertIn("Second", output)
+            self.assertFalse(started)
+            with self.assertRaisesRegex(cli["Problem"], "pane changed"):
+                select(["work", "1", "y"], iter([10, 10, 11]))
+            self.assertFalse(started)
+            select(["work", "2", "y"], iter([10, 10, 10]))
+            self.assertEqual(started, [("session", plans["session"]["stamp"])])
+            tabs[0][2].remove("anchor")
+            with self.assertRaisesRegex(cli["Problem"], "pane changed"):
+                select([], iter([]))
+
+    def test_hosted_switch_to_another_agent_only_opens_a_fresh_chat(self):
+        cli = self.cli["hosted_picker"].__globals__
+        opened = []
+        with patch.dict(cli, BLOCK="menu", windows=lambda s: [("w", "Main", ["anchor", "menu"])],
+                        foreground=lambda *a: 10, inspect_pane=lambda *a: {"profile": "default"},
+                        scope_plans=lambda *a: self.fail("No cross-agent group switches"),
+                        run=lambda *args: opened.append(args)), contextlib.redirect_stdout(io.StringIO()):
+            for answer in ("", "n"):
+                with patch("builtins.input", side_effect=["codex:default", answer]):
+                    cli["hosted_picker"]("session", "anchor", "10")
+            self.assertEqual(opened, [("codex:default", [], [])])
+
     def test_never_switch_a_replaced_moved_or_unsaved_chat(self):
         cli = self.cli["advance"].__globals__
         row = dict(launcher=7, child=8, chat="original", source="default", status="idle",

@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.6.4"
+VERSION = "0.7.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -890,12 +890,15 @@ def prepare(name, pid, current, target):
         raise Problem("Claude changed state. Wait for the prompt and try again.")
 
 
-def choose(active=None):
+def choose(active=None, *, hosted=False):
     items = names() + codex_names()
     print("\n  Agent accounts\n")
     for i, name in enumerate(items, 1):
         title = f"☑︎  {name}  ·  Active" if name == active else (f"☐  {name}" if active else name)
-        detail = "" if codex(name) else label(name)
+        if hosted:
+            detail = usage(name).get("usage", "")
+        else:
+            detail = "" if codex(name) else label(name)
         print(f"  {i}   {title}   {detail}")
     print("\n  +   Add Claude account     Run cs add codex:NAME to add Codex")
     if active and not codex(active):
@@ -1093,7 +1096,9 @@ def clean(text):
 
 def windows(session):
     view = json.loads(rex("session", "inspect", session, "--json"))
-    for i, window in enumerate(view["windows"], 1):
+    if view["session_id"] != session:
+        raise Problem("Rex returned a different session.")
+    for i, window in enumerate(view.get("windows", []), 1):
         blocks = [b["block_id"] for layer in window["layers"] for b in layer["blocks"]
                   if b.get("creator_name") == "com.superlogical.terminal"]
         yield window["window_id"], clean(view.get("label") or session) + f" · Tab {i}", blocks
@@ -1331,6 +1336,56 @@ def show_batch(plan):
         print(f'  {row["place"]} · {row["source"]} · {row["status"]}')
 
 
+def confirm_batch(plan, anchor, verify=None):
+    if codex(plan["target"]):
+        print("Each Codex pane will start a new chat after a clean /exit.")
+    else:
+        print("Claude restarts when idle. Unsent text is lost. Chats and file contents may be shared.")
+    if input("Switch these chats [y/N] ").strip().lower() != "y":
+        return
+    if verify:
+        verify()
+    start_batch(preview(plan["scope"], anchor, plan["target"]), plan["stamp"])
+    print("Started. Run cs --status to check progress or cs --cancel to stop pending changes.")
+
+
+def hosted_picker(session, anchor, launcher):
+    def verify():
+        if (not any(anchor in blocks and BLOCK in blocks for _, _, blocks in windows(session))
+                or foreground(session, anchor) != int(launcher)):
+            raise Problem("The original pane changed. Open the picker again.")
+
+    verify()
+    print(f"\n  Remote Mac · {clean(socket.gethostname())} · pane {clean(anchor[-6:])}")
+    current = inspect_pane(launcher, anchor, [])
+    source = current.get("profile")
+    target = choose(source, hosted=True)
+    if not target:
+        return
+    verify()
+    print(f"\n  {target} on this Mac\n")
+    actions = {}
+    if not source or codex(source) == codex(target):
+        plans = scope_plans(anchor, session, target)
+        previous = 0
+        for scope, title in zip(SCOPES, ("Original pane", "This Rex session", "All Rex sessions on this Mac")):
+            count = len(plans[scope]["rows"])
+            if count > previous:
+                key = str(len(actions) + 1)
+                actions[key] = plans[scope]
+                print(f"  {key}   {title} · {count} eligible")
+                previous = count
+    print("  n   Start a new chat in this split")
+    response = input("\n  Choose an action or press Enter to cancel › ").strip().lower()
+    if response == "n":
+        verify()
+        return run(target, [], [])
+    if response in actions:
+        plan = actions[response]
+        show_batch(plan)
+        confirm_batch(plan, anchor, verify)
+
+
 def groups(args):
     if args[0] == "_follow":
         return follow(args[1])
@@ -1350,13 +1405,7 @@ def groups(args):
         show_batch(plan)
         if not plan["rows"] or args[4:]:
             return
-        if codex(args[1]):
-            print("Each Codex pane will start a new chat after a clean /exit.")
-        else:
-            print("Claude restarts when idle. Unsent text is lost. Chats and file contents may be shared.")
-        if input("Switch these chats [y/N] ").lower() == "y":
-            start_batch(preview(args[3], BLOCK, args[1]), plan["stamp"])
-            print("Started. Run cs --status to check progress or cs --cancel to stop pending changes.")
+        confirm_batch(plan, BLOCK)
     else:
         raise Problem("Use cs --switch NAME --scope tab|session|rex|app|all [--preview].")
 
@@ -1393,6 +1442,13 @@ def main(args):
             print(name if codex(name) else f"{name}   {label(name)}")
     elif args == ["_draft"]:
         print(json.dumps(handoff_draft(json.load(sys.stdin))))
+    elif args[:1] == ["_remote"] and len(args) == 4:
+        try:
+            return hosted_picker(*args[1:])
+        except UNAVAILABLE as error:
+            print("Agent accounts: " + clean(str(error)))
+            input("Press Return to close ")
+            return 1
     elif args[:1] == ["_picker"] and len(args) == 4:
         picker(args[1:])
     elif args[0] == "_remember" and len(args) == 3:

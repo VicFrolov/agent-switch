@@ -82,7 +82,16 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 - **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
 - Open the pending row in **Agent Accounts…** to review progress. Run `cs --status` to see the latest group even after it finishes. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
 
-**Two Macs** viewing the same Rex session see the same running panes. Independent sessions on a second Mac need their own installation and sign-ins. Run the command in a shell on the machine hosting those chats. The switcher does not sync accounts, history or credentials between machines.
+## Remote Rex sessions
+
+Install Agent Switch on both Macs. Set up profiles on each Mac that runs agents. A profile named `work` on one Mac can have a different login on the other. Verify each account with `/status`. Logins, transcripts, saved accounts and usage data stay on the host.
+
+1. In Rex, connect to the other Mac and select a running terminal there. Both Macs see the same running chats when connected to that session.
+2. Press **⌘⇧A**. A temporary split shows the host name, original pane identifier, saved profiles and cached usage. Press **Return** without a selection to cancel.
+3. Select a profile. Choose the original pane, this session or all Rex sessions on that host. Each scope appears only when it adds eligible managed chats. Review the list and type **y** to confirm. The original pane must still be present beside the picker. Claude waits for idle and Codex waits for a clean `/exit`.
+4. Alternatively, choose **n** to start a new chat in the split, including when changing agents. This leaves the original chat running. The native clipboard handoff editor is local only.
+
+Run `cs --status`, `cs --cancel` or `cs --usage` in a shell on the host Mac. If the shortcut reports a missing helper, install the current version on the host. The switcher never falls back to the viewer’s accounts.
 
 ## Account usage
 

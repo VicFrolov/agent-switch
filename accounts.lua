@@ -317,9 +317,45 @@ local function choose_scope(id, proc, state, name)
   if not changing_agent then invoke({cli, "_remember", agent:lower(), action}) end
 end
 
+-- A Mac runs shortcuts on the viewer. Only the session host may look up the foreground PID.
+local function on_host(ctx, op)
+  if not ctx.session_id or not ctx.block_id then error("Choose a remote Rex terminal.", 0) end
+  local path = assert(io.open(os.getenv("HOME") .. "/.config/claude-switch/.rex-path", "r"))
+  local binary = path:read("*l")
+  path:close()
+  local result = assert(rex.exec({binary, "--autostart=false", "-S", ctx.server,
+    "do", "agent_accounts_host", "-s", ctx.session_id, "-b", ctx.block_id, "op=" .. op, "--json"},
+    {timeout = 15}))
+  if not result.ok then
+    error(ctx.server .. " · Check the connection and install Agent Switch on both Macs. " .. result.stderr, 0)
+  end
+end
+
+rex.action{
+  name = "agent_accounts_host",
+  title = "Agent Accounts on Host",
+  args = {op = "string"},
+  run = function(ctx, args)
+    if ctx.server or not ctx.session_id or not ctx.block_id then error("Choose a host terminal.", 0) end
+    local pane = assert(rex.session.describe_block{block_id = ctx.block_id}).block
+    local host = assert(rex.call("server.status")).host_id
+    if not host or pane.host_id ~= host then error("Select a pane running on this host.", 0) end
+    local proc = assert(process(ctx.block_id), "Select a running terminal.")
+    if args.op == "picker" then
+      split(ctx.block_id, proc, "_remote", ctx.session_id, ctx.block_id, tostring(proc.pid))
+    elseif args.op == "codex" then
+      assert(rex.session.new_window{layout = layout(proc, "codex:default")})
+    else
+      error("Unknown account action.", 0)
+    end
+    return {ok = true}
+  end,
+}
+
 local function show_accounts(ctx)
+  if ctx.server then return on_host(ctx, "picker") end
   local id = ctx.block_id
-  if ctx.server or not id then error("Choose a local Rex terminal.", 0) end
+  if not id then error("Choose a Rex terminal.", 0) end
   local proc = assert(process(id), "Select a running terminal.")
   local state = invoke({cli, "_picker", tostring(proc.pid), id, proc.name or ""})
   native = state.native == true
@@ -376,6 +412,7 @@ rex.action{
   title = "Launch Codex in a new tab",
   description = "Start the default Codex profile. Use /model to choose a model.",
   run = function(ctx)
+    if ctx.server then return on_host(ctx, "codex") end
     assert(rex.session.new_window{layout = layout(process(ctx.block_id), "codex:default")})
   end,
 }

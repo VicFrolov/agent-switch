@@ -68,6 +68,8 @@ class InstallTests(unittest.TestCase):
         self.run_install()
         self.run_install()
         self.assertEqual(self.init.read_text().count("accounts.lua"), 1)
+        rex_path = self.home / ".config/claude-switch/.rex-path"
+        self.assertEqual(rex_path.read_text(), str(self.bin / "rex"))
         self.assertEqual(self.zsh.read_text().count("interactive.zsh"), 1)
         self.assertTrue((self.bin / "cs").is_symlink())
         subprocess.run([self.bin / "cs", "--version"], env=self.env, check=True, capture_output=True)
@@ -78,6 +80,7 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(profile.is_dir())
         self.assertFalse((self.bin / "cs").is_symlink())
         self.assertFalse((self.bin / "claude-switch").exists())
+        self.assertFalse(rex_path.exists())
         self.assertEqual(self.init.read_text(), "-- My bindings\n")
         self.assertEqual(self.zsh.read_text(), "export TEST_PICKER=1\n")
 

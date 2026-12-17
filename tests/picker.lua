@@ -1,6 +1,6 @@
 -- Exercise the actual action under rex config check without touching live panes.
 local accounts = assert(loadfile("accounts.lua"))
-local action, state, questions, responses, command, focused, split, paste, stale
+local action, host_action, new_codex, state, questions, responses, command, focused, split, paste, stale
 local scopes = {claude = "pane", codex = "pane"}
 local here, other = "block:current", "block:elsewhere"
 local terminal = "com.superlogical.terminal"
@@ -8,6 +8,8 @@ local stub = {
   bind = function() end,
   action = function(spec)
     if spec.name == "claude_accounts" then action = spec.run end
+    if spec.name == "agent_accounts_host" then host_action = spec.run end
+    if spec.name == "new_codex" then new_codex = spec.run end
   end,
   block = {call = function(creator, method, args)
     assert(creator == terminal and method == "process")
@@ -27,6 +29,7 @@ local stub = {
     end,
     focus_block = function(args) focused = args.block_id return true end,
     new_split = function(args) split = args return true end,
+    new_window = function(args) split = args return true end,
   },
   call = function(method, args)
     assert(method == "block.event" and args.block_id == here and args.event.type == "paste")
@@ -114,7 +117,8 @@ local stub = {
     input = function() return "Team" end,
   },
 }
-setfenv(accounts, setmetatable({rex = stub}, {__index = _G}))
+local file = {read = function() return "/test/rex" end, close = function() end}
+setfenv(accounts, setmetatable({rex = stub, io = {open = function() return file end}}, {__index = _G}))
 accounts()
 
 local function open(initial, ...)
@@ -232,3 +236,45 @@ assert(not pcall(open, claude, "codex:default", "handoff") and not command and n
 claude.native = false
 local ok, reason = pcall(open, claude, "personal", "pane")
 assert(not ok and reason:find("pane changed") and not command and scopes.claude == "session")
+
+-- The client forwards only Rex IDs and an operation to the explicit session host.
+local remote = {server = "host", session_id = "session", block_id = here}
+local original_call = stub.block.call
+stale = false
+stub.block.call = function() error("The viewer tried to read a remote PID.") end
+stub.exec = function(argv)
+  assert(argv[1] == "/test/rex" and argv[2] == "--autostart=false" and argv[3] == "-S" and argv[4] == "host")
+  assert(argv[5] == "do" and argv[6] == "agent_accounts_host")
+  assert(argv[7] == "-s" and argv[8] == "session" and argv[9] == "-b" and argv[10] == here)
+  assert(#argv == 12 and argv[12] == "--json")
+  command = argv[11]
+  return {ok = true}
+end
+action(remote)
+assert(command == "op=picker")
+new_codex(remote)
+assert(command == "op=codex")
+assert(not pcall(action, {server = "host"}))
+stub.exec = function() return {ok = false, stderr = "unreachable"} end
+local result, err = pcall(action, remote)
+assert(not result and err:find("unreachable"))
+
+-- The host resolves the launcher and the working directory, then opens its own picker.
+local target = {session_id = "session", block_id = here}
+stub.call = function(method) assert(method == "server.status") return {host_id = "host"} end
+stub.session.describe_block = function(args)
+  assert(args.block_id == here)
+  return {block = {host_id = "other"}}
+end
+assert(not pcall(host_action, target, {op = "picker"}))
+assert(not pcall(host_action, remote, {op = "picker"}))
+stub.session.describe_block = function() return {block = {host_id = "host"}} end
+stub.block.call = original_call
+host_action(target, {op = "picker"})
+assert(split.anchor_id == here and split.focus and split.layout.options.cwd == "/tmp")
+local argv = split.layout.options.command
+assert(argv[5] == os.getenv("HOME") .. "/.local/bin/claude-switch")
+assert(argv[6] == "_remote" and argv[7] == "session" and argv[8] == here and argv[9] == "42")
+host_action(target, {op = "codex"})
+assert(split.layout.options.command[6] == "codex:default")
+assert(not pcall(host_action, target, {op = "other"}))

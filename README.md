@@ -18,6 +18,8 @@ The checkmark shows the active account. Choose a profile, then **This pane**, **
 
 See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh** checks again without interrupting open chats.
 
+**Two Macs** · Install Agent Switch and sign in separately on each Mac. Press **⌘⇧A** in a [remote Rex session](docs/guide.md#remote-rex-sessions) to choose an account in a split on the host Mac. Group switches stay on that host.
+
 ### Terminal commands
 
 ```sh
