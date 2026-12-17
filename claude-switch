@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -108,9 +108,25 @@ def codex_names():
 def codex_env(name):
     if name not in codex_names():
         raise Problem(f"Unknown profile. Run cs add {name} first.")
-    if not shutil.which("codex"):
-        raise Problem("Codex is missing from PATH. Install Codex CLI and open a new shell.")
-    return dict(os.environ, CODEX_HOME=str(codex_home(name)))
+    env = dict(os.environ, CODEX_HOME=str(codex_home(name)))
+    if shutil.which("codex"):
+        return env
+    # Rex background actions can lack the shell's Node and Codex directories.
+    try:
+        shell = subprocess.run(["/bin/zsh", "-lic", 'print -r -- "AGENT_SWITCH_PATH=$PATH"'],
+                               cwd=HOME, stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, errors="replace", timeout=6)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Problem("Could not check the zsh PATH for Codex. Check your shell startup.") from error
+    for line in reversed(shell.stdout.splitlines()):
+        if shell.returncode == 0 and line.startswith("AGENT_SWITCH_PATH="):
+            paths = line.removeprefix("AGENT_SWITCH_PATH=").split(os.pathsep)
+            path = os.pathsep.join(p for p in paths if os.path.isabs(p))
+            if path and shutil.which("codex", path=path):
+                env["PATH"] = path
+                return env
+            break
+    raise Problem("Codex is missing from PATH. Install Codex CLI and open a new shell.")
 
 
 def codex_login(name, new):

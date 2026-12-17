@@ -438,6 +438,26 @@ class PickerTests(unittest.TestCase):
                 self.cli["save_usage"]("default", [(10080, 50, reset)])
                 self.assertEqual(self.cli["usage"]("default")["meters"][0]["reset"], "In 2 days at 12:15 AM")
 
+    def test_codex_in_rex_uses_only_absolute_login_shell_paths(self):
+        home = self.default.parent
+        binary = home / "Node bin/codex"
+        binary.parent.mkdir()
+        binary.touch(mode=0o700)
+        output = f"shell startup message\nAGENT_SWITCH_PATH=.:{binary.parent}::/bin\n"
+        shell = subprocess.CompletedProcess([], 0, stdout=output)
+        with patch.dict(os.environ, PATH=str(home)), patch("subprocess.run", return_value=shell) as run:
+            env = self.cli["codex_env"]("codex:default")
+            self.assertEqual(env["PATH"], f"{binary.parent}:/bin")
+            self.assertEqual(env["CODEX_HOME"], str(home / ".codex"))
+            self.assertEqual(os.environ["PATH"], str(home))
+            self.assertEqual(run.call_args.args[0][:2], ["/bin/zsh", "-lic"])
+            shell.returncode = 1
+            with self.assertRaisesRegex(self.cli["Problem"], "missing from PATH"):
+                self.cli["codex_env"]("codex:default")
+            run.side_effect = subprocess.TimeoutExpired("zsh", 6)
+            with self.assertRaisesRegex(self.cli["Problem"], "shell startup"):
+                self.cli["codex_env"]("codex:default")
+
     def test_codex_app_server_reports_actual_windows_and_token_totals(self):
         home = self.default.parent
         binary = home / ".local/bin/codex"
