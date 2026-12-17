@@ -67,6 +67,11 @@ local stub = {
       local row = {place = "Test", source = "default", status = "waiting for idle", child = 9, chat = "chat"}
       data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
+      if state.onlySession then data.rex.rows = data.session.rows end
+      if state.onlyPane then
+        data.session.rows = data.pane.rows
+        data.rex.rows = data.pane.rows
+      end
     elseif argv[2] == "_panes" then
       local list = rex.json.decode(opts.stdin)
       assert(#list == 1 and list[1].block == other and list[1].pid == 7)
@@ -180,7 +185,7 @@ assert(scopes.claude == "pane")
 open(claude, "personal", "session", "yes")
 assert(scopes.claude == "session" and scopes.codex == "pane")
 open(claude, "personal")
-assert(questions[2].items[1].id == "session")
+assert(questions[2].items[1].id == "session" and questions[2].items[1].title:find("✓", 1, true))
 open(claude, "codex:default", "pane")
 assert(scopes.claude == "session" and scopes.codex == "pane")
 open(codex, "codex:team")
@@ -189,7 +194,25 @@ claude.pending = {count = 1, target = "personal"}
 open(claude, "@pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
 claude.native, codex.native = true, true
+claude.onlySession = true
+open(claude, "personal", "rex", "no")
+assert(questions[2].selectedID == "session")
+for i, key in ipairs({"pane", "session", "rex"}) do
+  local row = questions[2].items[i]
+  assert(row.id == key and row.scope)
+  if i > 1 then assert(row.detail == "2 chats") end
+end
+assert(not command and not split and scopes.claude == "session")
+claude.onlySession = nil
+claude.onlyPane = true
+open(claude, "personal")
+assert(#questions[2].items == 1 and questions[2].items[1].id == "pane" and questions[2].hint)
+assert(not command and not split)
+claude.onlyPane = nil
+open(codex, "codex:team")
+assert(questions[2].items[1].scope and questions[2].items[1].title == "This pane")
 open(claude, "codex:default", "handoff")
+for _, row in ipairs(questions[2].items) do assert(not row.scope) end
 assert(not command and not split and not paste and #questions == 3)
 assert(questions[2].selectedID == "split" and questions[2].items[2].id == "handoff")
 open(claude, "codex:default", "handoff", "copied")

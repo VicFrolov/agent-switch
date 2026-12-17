@@ -35,7 +35,7 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 | The checked profile | The current chat stays put. If other chats can switch to this profile, you can choose a group. |
 | Another Claude profile while using Claude | Choose **This pane** to resume here. A managed busy chat waits for idle. Claude can ask you to copy the conversation. |
 | A different agent | Focus an existing chat or open a split to keep the original chat and its connections running. **Start here after /exit** opens a separate chat in the same folder. |
-| A different Codex profile | Choose **Start here after /exit**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
+| A different Codex profile | Choose **This pane**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
 | **Go to existing chat** | Focus that profile's existing pane in this Rex session. The chat keeps its history and live connections. |
 | **Start in a split** | Open a second pane beside this one and keep both agents running. |
 | A profile from zsh or bash | A shell has no active account. Choose **Paste** at an empty prompt, review the command, and press Return. |
@@ -52,9 +52,9 @@ Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain 
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. Review the list and confirm. If two options affect identical chats, only the narrower option appears.
+Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. When every eligible chat is in this session, both group choices show the same count. A group appears when it includes another eligible chat. Review the list and confirm.
 
-The picker highlights your last confirmed choice separately for Claude and Codex. The compact picker puts it first. If that choice is unavailable, the first available option is highlighted. Cancelling leaves your preference unchanged. Group switches still require confirmation.
+The checkmark on the second screen shows the selected scope. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first. If that choice is unavailable, the first available option is highlighted. Cancelling leaves your preference unchanged. Group switches still require confirmation.
 
 A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. [Handoffs](#hand-off-between-agents) apply to one chat at a time.
 
@@ -86,7 +86,7 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 ## Account usage
 
-Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in your Mac’s local time. Resets show **Today**, **Tomorrow**, or **DD/MM** (e.g. **23/12 at 2:30 PM**). For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
+Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in your Mac’s local time. Resets use local calendar days, such as **Today at 6:30 PM**, **Tomorrow at 9:00 AM**, or **In 3 days at 2:30 PM**. For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
 
 Readings older than five minutes refresh when you open the picker. **Refresh** (⌘R) or `cs --usage` checks again. If a reading is unavailable, the picker keeps the last unexpired reading and its age. You can still switch accounts.
 

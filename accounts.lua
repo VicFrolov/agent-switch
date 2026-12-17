@@ -35,7 +35,12 @@ local function pick(question)
       item.title = "✓  " .. item.title
       item.subtitle = "Active here  ·  " .. item.subtitle
     end
-    if row.id == question.selectedID then table.insert(compact, 1, item) else table.insert(compact, item) end
+    if row.id == question.selectedID then
+      if row.scope then item.title = "✓  " .. item.title end
+      table.insert(compact, 1, item)
+    else
+      table.insert(compact, item)
+    end
   end
   local value, why = rex.ui.pick{title = question.title, items = compact}
   if not value and why ~= "cancelled" then error("Picker unavailable. Run cs in a shell.", 0) end
@@ -179,10 +184,11 @@ local function choose_scope(id, proc, state, name)
   local same = name == state.profile
   local items, panes = {}, {}
   local function option(key, text, note, detail)
-    table.insert(items, {id = key, title = text, subtitle = note, detail = detail, symbol = icons[key]})
+    table.insert(items, {id = key, title = text, subtitle = note, detail = detail, symbol = icons[key],
+      scope = not changing_agent and scopes[key] ~= nil})
   end
 
-  local ok, plans
+  local ok, plans, hint
   local note = is_codex and "New Codex chats after /exit." or "Waits for idle. Claude may copy chats and files. Save drafts first."
   if not changing_agent then
     ok, plans = pcall(invoke, {cli, "_scopes", id, rex.session.view{}.session_id, name})
@@ -192,7 +198,7 @@ local function choose_scope(id, proc, state, name)
         if state.unmanaged then text = "Prepare a manual switch with /exit and cs resume." end
         option("pane", scopes.pane, text)
       elseif state.can_queue then
-        option("pane", "Start here after /exit", "Finish your turn, then type /exit. A new chat starts here.")
+        option("pane", scopes.pane, "Finish your turn, then type /exit. A new Codex chat starts here.")
       elseif proc.name == "zsh" or proc.name == "bash" then
         option("paste", "Paste cs " .. name .. " here", "Check the command at your shell prompt, then press Return.")
       elseif state.agent then
@@ -200,12 +206,18 @@ local function choose_scope(id, proc, state, name)
       end
     end
     if ok then
-      for _, scope in ipairs({"session", "rex"}) do
-        local count = #plans[scope].rows
-        local previous = scope == "session" and #plans.pane.rows or #plans.session.rows
-        if count > previous then
-          option(scope, scopes[scope], agent .. " chats only. Review the list before switching.", chat_count(count))
-        end
+      local pane, session, all = #plans.pane.rows, #plans.session.rows, #plans.rex.rows
+      if session > pane then
+        option("session", scopes.session, agent .. " chats across tabs in this session.", chat_count(session))
+      end
+      if all > pane then
+        local text = agent .. " chats across all Rex sessions on this Mac."
+        if all == session then text = "All eligible " .. agent .. " chats are in this session right now." end
+        option("rex", scopes.rex, text, chat_count(all))
+      elseif same then
+        option("back", "Already active here", "No other managed " .. agent .. " chats can switch to this account.")
+      elseif current_agent then
+        hint = "No other eligible " .. agent .. " chats"
       end
     else
       option("error", "Group counts unavailable", "Select for details. You can still use this pane.")
@@ -241,7 +253,7 @@ local function choose_scope(id, proc, state, name)
     heading = "Open "
     selected = items[1].id
   end
-  local action = pick{title = heading .. title(name), items = items, selectedID = selected}
+  local action = pick{title = heading .. title(name), items = items, selectedID = selected, hint = hint}
   if action == "back" then return "back" end
   if not action or action == "manual" then return end
   if action == "error" then error(plans, 0) end

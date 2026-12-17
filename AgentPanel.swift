@@ -11,7 +11,7 @@ struct Choice: Decodable, Identifiable {
     let id, title: String
     let subtitle, detail, symbol, age, details, provider: String?
     let meters: [Meter]?
-    let active: Bool?
+    let active, scope: Bool?
 }
 
 struct Question: Decodable {
@@ -93,6 +93,9 @@ struct Panel: View {
                     }.buttonStyle(.plain).help("Back")
                     Text(question.title).font(.system(size: 18, weight: .semibold)).lineLimit(2)
                     Spacer()
+                    if let hint = question.hint {
+                        Text(hint).font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
                 }
             }.padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 12)
             if accounts {
@@ -125,7 +128,7 @@ struct Panel: View {
                 }
                 Spacer()
                 keyHint("↑ ↓", "Navigate")
-                keyHint("↩", "Choose")
+                keyHint("↩", accounts ? "See options" : "Choose")
                 keyHint("esc", "Close")
             }.padding(.vertical, 11).padding(.horizontal, 21)
         }.frame(width: 656).background(Color(nsColor: .windowBackgroundColor))
@@ -223,7 +226,12 @@ struct Panel: View {
                     Text(detail)
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
-                if !accounts && !item.id.hasPrefix("row") {
+                if item.scope == true {
+                    Image(systemName: highlighted ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 17))
+                        .foregroundStyle(highlighted ? Color.accentColor : Color.secondary.opacity(0.5))
+                        .accessibilityLabel(highlighted ? "Selected" : "Not selected")
+                } else if !accounts && !item.id.hasPrefix("row") {
                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
                 }
             }.padding(.horizontal, 13).frame(height: rowHeight)

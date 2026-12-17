@@ -285,10 +285,20 @@ class PickerTests(unittest.TestCase):
                 self.cli["save_usage"]("default", [(300, 10, today), (10080, 50, next_week)])
                 self.cli["save_usage"]("codex:default", [(10080, 50, friday)])
                 labels = [m["reset"] for m in self.cli["usage"]("default")["meters"]]
-                self.assertEqual(labels, ["Today at 10:00 AM", "08/07 at 8:00 AM"])
-                self.assertEqual(self.cli["usage"]("codex:default")["meters"][0]["reset"], "03/07 at 9:00 AM")
+                self.assertEqual(labels, ["Today at 10:00 AM", "In 7 days at 8:00 AM"])
+                self.assertEqual(self.cli["usage"]("codex:default")["meters"][0]["reset"], "In 2 days at 9:00 AM")
             with patch("time.time", return_value=datetime(2026, 7, 2).timestamp()):
                 self.assertEqual(self.cli["usage"]("codex:default")["meters"][0]["reset"], "Tomorrow at 9:00 AM")
+
+    def test_reset_counts_local_dates_across_daylight_saving(self):
+        from datetime import datetime
+        self.addCleanup(time.tzset)
+        with patch.dict(os.environ, TZ="America/Los_Angeles"):
+            time.tzset()
+            with patch("time.time", return_value=datetime(2026, 3, 7, 23, 30).timestamp()):
+                reset = int(datetime(2026, 3, 9, 0, 15).timestamp())
+                self.cli["save_usage"]("default", [(10080, 50, reset)])
+                self.assertEqual(self.cli["usage"]("default")["meters"][0]["reset"], "In 2 days at 12:15 AM")
 
     def test_codex_app_server_reports_actual_windows_and_token_totals(self):
         home = self.default.parent
