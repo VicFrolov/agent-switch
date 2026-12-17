@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -653,7 +653,7 @@ def usage(name):
             elif days == 1:
                 day = "Tomorrow"
             else:
-                day = local.strftime("%a, %b %-d")
+                day = local.strftime("%d/%m")
             when = f"{day} at {local:%-I:%M %p}"
             details.append(f"{period} resets {when}")
             meters.append({"window": period, "percent": used, "reset": when})

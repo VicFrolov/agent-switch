@@ -277,17 +277,17 @@ class PickerTests(unittest.TestCase):
         self.addCleanup(time.tzset)
         with patch.dict(os.environ, TZ="America/Los_Angeles"):
             time.tzset()
-            now = int(datetime(2026, 12, 16, 9).timestamp())
-            today = int(datetime(2026, 12, 16, 10).timestamp())
-            friday = int(datetime(2026, 12, 18, 9).timestamp())
-            next_week = int(datetime(2026, 12, 23, 8).timestamp())
+            now = int(datetime(2026, 7, 1, 9).timestamp())
+            today = int(datetime(2026, 7, 1, 10).timestamp())
+            friday = int(datetime(2026, 7, 3, 9).timestamp())
+            next_week = int(datetime(2026, 7, 8, 8).timestamp())
             with patch("time.time", return_value=now):
                 self.cli["save_usage"]("default", [(300, 10, today), (10080, 50, next_week)])
                 self.cli["save_usage"]("codex:default", [(10080, 50, friday)])
                 labels = [m["reset"] for m in self.cli["usage"]("default")["meters"]]
-                self.assertEqual(labels, ["Today at 10:00 AM", "Wed, Dec 23 at 8:00 AM"])
-                self.assertEqual(self.cli["usage"]("codex:default")["meters"][0]["reset"], "Fri, Dec 18 at 9:00 AM")
-            with patch("time.time", return_value=datetime(2026, 12, 17).timestamp()):
+                self.assertEqual(labels, ["Today at 10:00 AM", "08/07 at 8:00 AM"])
+                self.assertEqual(self.cli["usage"]("codex:default")["meters"][0]["reset"], "03/07 at 9:00 AM")
+            with patch("time.time", return_value=datetime(2026, 7, 2).timestamp()):
                 self.assertEqual(self.cli["usage"]("codex:default")["meters"][0]["reset"], "Tomorrow at 9:00 AM")
 
     def test_codex_app_server_reports_actual_windows_and_token_totals(self):

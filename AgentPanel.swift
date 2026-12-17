@@ -27,7 +27,7 @@ func finish(_ id: String = "") -> Never {
 }
 
 struct LimitBar: View {
-    static let resetWidth: CGFloat = 158
+    static let resetWidth: CGFloat = 140
     private let barWidth: CGFloat = 72
     let meter: Meter
     var color: Color {
