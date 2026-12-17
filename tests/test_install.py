@@ -34,6 +34,35 @@ class InstallTests(unittest.TestCase):
         result = subprocess.run([INSTALL, "--compact", *args], env=self.env, capture_output=True, text=True, umask=umask)
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
+    def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
+        self.run_install()
+        source = self.home / "upstream"
+        source.mkdir()
+        for name in ("install.sh", "claude-switch", "interactive.zsh", "accounts.lua", "AgentPanel.swift"):
+            (source / name).write_bytes((INSTALL.parent / name).read_bytes())
+        def git(*args):
+            subprocess.run(["git", *args], cwd=source, env=self.env, capture_output=True, check=True)
+        git("init", "-b", "main")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "test release")
+        env = dict(self.env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
+                   GIT_CONFIG_VALUE_0="https://github.com/VicFrolov/agent-switch.git", GIT_ALLOW_PROTOCOL="file")
+        marker = self.state / "picker.json"
+        marker.write_text('{"claude":"session"}')
+        before = self.zsh.read_bytes(), self.init.read_bytes()
+        def update():
+            return subprocess.run([self.bin / "cs", "update"], cwd=self.home, env=env, capture_output=True, text=True)
+        first = update()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("Agent Switch", first.stdout)
+        self.assertEqual(marker.read_text(), '{"claude":"session"}')
+        self.assertFalse((self.home / ".config/claude-switch/AgentPanel").exists())
+        self.assertEqual(before, (self.zsh.read_bytes(), self.init.read_bytes()))
+        picker = self.home / ".config/rex/accounts.lua"
+        picker.write_text("-- local edits")
+        self.assertNotEqual(update().returncode, 0)
+        self.assertEqual(picker.read_text(), "-- local edits")
+
     def test_fresh_install_keeps_state_private_with_permissive_umask(self):
         self.run_install(umask=0)
         subprocess.run([self.bin / "cs", "list"], env=self.env, capture_output=True, check=True, umask=0)

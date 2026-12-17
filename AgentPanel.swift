@@ -11,14 +11,15 @@ struct Choice: Decodable, Identifiable {
     let id, title: String
     let subtitle, detail, symbol, age, details, provider: String?
     let meters: [Meter]?
-    let active, scope: Bool?
+    let active: Bool?
 }
 
 struct Question: Decodable {
     let title: String
     let hint, selectedID, draft: String?
     let items: [Choice]
-    let accounts, refreshing: Bool?
+    let accounts, refreshing, review: Bool?
+    let confirm: String?
 }
 
 func finish(_ id: String = "") -> Never {
@@ -226,12 +227,7 @@ struct Panel: View {
                     Text(detail)
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
-                if item.scope == true {
-                    Image(systemName: highlighted ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 17))
-                        .foregroundStyle(highlighted ? Color.accentColor : Color.secondary.opacity(0.5))
-                        .accessibilityLabel(highlighted ? "Selected" : "Not selected")
-                } else if !accounts && !item.id.hasPrefix("row") {
+                if !accounts && !item.id.hasPrefix("row") {
                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
                 }
             }.padding(.horizontal, 13).frame(height: rowHeight)
@@ -242,6 +238,72 @@ struct Panel: View {
         }.buttonStyle(.plain).onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
         }.help([item.title, item.subtitle, reading?.details ?? item.details ?? item.detail].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+struct SwitchReview: View {
+    let question: Question
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Button { finish("back") } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                        .frame(width: 26, height: 26).background(.quaternary, in: Circle())
+                }.buttonStyle(.plain).help("Back to choices")
+                Text(question.title).font(.system(size: 18, weight: .semibold))
+            }
+            if let hint = question.hint {
+                Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(question.items) { item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.symbol ?? "rectangle.split.2x1").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                                if let subtitle = item.subtitle {
+                                    Text(subtitle).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if let detail = item.detail { Text(detail).foregroundStyle(.secondary) }
+                        }.padding(.horizontal, 12).padding(.vertical, 9)
+                         .background(item.id.hasPrefix("note") ? Color.orange.opacity(0.09) : Color.clear)
+                        if item.id != question.items.last?.id { Divider() }
+                    }
+                }
+            }
+            .frame(height: min(310, CGFloat(question.items.count) * 58))
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Spacer()
+                Button("Cancel") { finish() }
+                if let confirm = question.confirm {
+                    Button { finish("yes") } label: {
+                        HStack {
+                            Text(confirm)
+                            Text("⌘↩").opacity(0.75)
+                        }
+                    }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("Back to choices") { finish("back") }
+                }
+            }.controlSize(.large)
+        }.padding(22).frame(width: 656).background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                switch event.keyCode {
+                case 53: finish()
+                case 123: finish("back")
+                case 36, 76:
+                    if question.confirm != nil && event.modifierFlags.contains(.command) { finish("yes") }
+                    return nil
+                default: return event
+                }
+            }
+        }
     }
 }
 
@@ -326,6 +388,8 @@ if let draft = question.draft {
     menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
     app.mainMenu = menu
     host = NSHostingView(rootView: HandoffEditor(title: question.title, hint: question.hint ?? "", text: draft))
+} else if question.review == true {
+    host = NSHostingView(rootView: SwitchReview(question: question))
 } else {
     let panel = Panel(question: question)
     guard !panel.choices.isEmpty else { finish() }

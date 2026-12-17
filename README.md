@@ -1,47 +1,60 @@
 # Agent Switch
 
-Switch **OpenAI Codex** or **Anthropic Claude Code** accounts in one or more macOS terminal panes. Use `/model` to change models.
+Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS terminal pane or across Rex sessions and connected Macs.
 
-![Animated example of switching a Claude chat from default to work in Rex](docs/agent-switch.gif)
+![Switching three Claude chats to work in Rex](docs/agent-switch.gif)
 
-## Switch accounts
+## Switch accounts in Rex
 
-### Rex menu
+Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts**. Check [usage and reset times](docs/guide.md#account-usage), then pick an account. ✓ marks the active one.
 
-In your chat pane, press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts…**
+| Where | Example choices |
+| --- | --- |
+| Here | **Switch just this chat** for Claude or **Switch just this pane** for Codex |
+| One Rex session | **Review 2 chats in this session** |
+| All local Rex sessions | **Review 3 chats on this Mac** |
+| [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile nickname and email on each Mac |
 
-The checkmark shows the active account. Choose a profile, then **This pane**, **This Rex session**, or **All Rex sessions**. The picker remembers your last choice for each agent. Group switches only affect the selected agent and always ask for confirmation.
+Counts reflect eligible chats. **Review** opens a preview. Check the list, then confirm with **⌘Return**.
 
-- **Claude** waits for idle and resumes your chat. Save drafts first. Claude may ask to copy it or reconnect MCP servers.
-- **Codex** starts a fresh chat on the new profile after `/exit`.
-- **Claude ↔ Codex** — Choose [**Hand off…**](docs/guide.md#hand-off-between-agents) to edit a note and open a split. Paste it with **⌘V** when ready. Your original chat stays open.
+**Claude** resumes saved chats when idle. Save drafts first. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
 
-See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh** checks again without interrupting open chats.
+## Skip repeated Claude prompts
 
-**Two Macs** · Install Agent Switch and sign in separately on each Mac. Press **⌘⇧A** in a [remote Rex session](docs/guide.md#remote-rex-sessions) to choose an account in a split on the host Mac. Group switches stay on that host.
-
-### Terminal commands
+If Claude asks to copy the session in every pane, choose **Don’t ask again** when offered. To skip the account dialog in **all new zsh panes** on [Claude Code 2.1.339+](https://github.com/anthropics/claude-code/releases/tag/v2.1.339), add this line to `~/.zshrc` on each Mac.
 
 ```sh
-cs                   # Open the account picker
-cs list              # List saved profiles
-cs add work          # Add a Claude account
-cs add codex:work    # Add a Codex account
-cs --usage           # Check limits and reset times
+export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
 ```
 
-Press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker during a `cs` session.
+Open new panes or restart Claude from a shell that has loaded the setting. Existing chats keep their original environment. Agent Switch still asks you to confirm group switches.
 
-**Claude profiles share local history, settings, and tools.** Only add trusted accounts.
+**Use only with trusted accounts.** Claude profiles share local history, settings and tools. This setting also affects Claude outside Agent Switch. The destination account can see the chat and files Claude read. [Limit it to one session or undo it](docs/guide.md#claude-account-prompts).
+
+## Terminal commands
+
+```sh
+cs                   # Open the picker
+cs list              # List profiles
+cs add work          # Sign in to Claude
+cs add codex:work    # Sign in to Codex
+cs --usage           # Refresh usage
+cs --status          # Check a group switch
+cs update            # Update this Mac
+```
+
+During a `cs` chat, press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker.
 
 ## Install
 
-You’ll need zsh, Python 3.9+, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Start one Claude chat first. [Codex](https://developers.openai.com/codex/cli/) and [Rex](https://www.superlogical.com/rex) are optional. Apple Command Line Tools enable the native panel and handoffs.
+You’ll need zsh, Git, Python 3.9+, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Start one Claude chat first. [Codex](https://developers.openai.com/codex/cli/) and [Rex](https://www.superlogical.com/rex) are optional. Apple Command Line Tools enable the native panel and handoffs.
 
 ```sh
 git clone https://github.com/VicFrolov/agent-switch.git
 cd agent-switch
 ./install.sh
 ```
+
+Open a new shell. Update each Mac with `cs update`. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
 
 [Full guide](docs/guide.md) · [Uninstall](docs/guide.md#uninstall) · [MIT license](LICENSE)
