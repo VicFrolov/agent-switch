@@ -15,7 +15,7 @@ git clone https://github.com/VicFrolov/agent-switch.git
 cd agent-switch
 ```
 
-Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone. With Apple Command Line Tools, the installer builds the native panel locally from `AgentPanel.swift`. Use `./install.sh --compact` to keep the smaller Rex command palette. That picker also works without Swift.
+Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone. With Xcode selected (`sudo xcode-select -s /Applications/Xcode.app`), the installer builds the native panel locally from `AgentPanel.swift`. Command Line Tools alone can't build it, because they lack SwiftUI's macros. Use `./install.sh --compact` to keep the smaller Rex command palette. That picker also works without Swift.
 
 Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
 
@@ -25,7 +25,7 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 ## Update
 
-Run `cs update` in a shell on each Mac. It downloads the main branch from [VicFrolov/agent-switch](https://github.com/VicFrolov/agent-switch) into a temporary folder and runs the installer. Your working copy stays untouched. The installer keeps your sign-ins and switch preferences, preserves compact and shell-only installs, and checks for edited files. A newer local version stays in place.
+Run `cs update` in a shell on each Mac. It downloads the main branch from [VicFrolov/agent-switch](https://github.com/VicFrolov/agent-switch) into a temporary folder and runs the installer. Your working copy stays untouched. The installer keeps your sign-ins and switch preferences, preserves shell-only installs, and checks for edited files. Each update tries to build the native panel, so a Mac that couldn't build it before picks it up once Xcode is ready. A newer local version stays in place.
 
 For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If you already have a profile named `update`, run `cs --update`. Use `cs --version` to verify the installation. Existing chats keep their original launcher until restarted.
 

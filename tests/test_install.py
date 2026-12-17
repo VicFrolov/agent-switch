@@ -52,12 +52,26 @@ class InstallTests(unittest.TestCase):
         before = self.zsh.read_bytes(), self.init.read_bytes()
         def update():
             return subprocess.run([self.bin / "cs", "update"], cwd=self.home, env=env, capture_output=True, text=True)
+        # Stand-ins for the Swift toolchain: first missing, then able to build.
+        def toolchain(selected):
+            for name, script in (("xcode-select", f"#!/bin/sh\nexit {0 if selected else 1}\n"),
+                                 ("xcrun", '#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\nprintf panel > "$2"\n')):
+                (self.bin / name).write_text(script)
+                (self.bin / name).chmod(0o700)
+        panel = self.home / ".config/claude-switch/AgentPanel"
+        toolchain(selected=False)
         first = update()
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertIn("Agent Switch", first.stdout)
+        self.assertIn("Install Xcode", first.stdout)
         self.assertEqual(marker.read_text(), '{"claude":"session"}')
-        self.assertFalse((self.home / ".config/claude-switch/AgentPanel").exists())
+        self.assertFalse(panel.exists())
         self.assertEqual(before, (self.zsh.read_bytes(), self.init.read_bytes()))
+        # A later update retries the panel once the toolchain can build it.
+        toolchain(selected=True)
+        retry = update()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(panel.read_bytes(), b"panel")
         picker = self.home / ".config/rex/accounts.lua"
         picker.write_text("-- local edits")
         self.assertNotEqual(update().returncode, 0)
