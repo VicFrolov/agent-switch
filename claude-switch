@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -644,7 +644,7 @@ def usage(name):
             period = {300: "5h", 1440: "24h", 10080: "7d"}.get(mins, f"{mins}m")
             amount = str(used).removesuffix(".0")
             parts.append(f"{period} {amount}%")
-            clock = time.strftime("%a %H:%M", time.localtime(reset))
+            clock = time.strftime("%a %-I:%M %p", time.localtime(reset))
             details.append(f"{period} resets " + clock)
             meters.append({"window": period, "percent": used, "reset": clock})
         if data.get("tokens") is not None:

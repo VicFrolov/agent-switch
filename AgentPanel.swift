@@ -43,7 +43,8 @@ struct LimitBar: View {
             Text(meter.percent.formatted(.number.precision(.fractionLength(0...1))) + "%")
                 .fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
                 .frame(width: 46, alignment: .trailing)
-            Text(meter.reset).foregroundStyle(.secondary).frame(width: 83, alignment: .trailing)
+            Text(meter.reset).foregroundStyle(.secondary).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.9).frame(width: 100, alignment: .trailing)
         }.font(.system(size: 13))
     }
 }
@@ -97,7 +98,7 @@ struct Panel: View {
                     Text("ACCOUNT")
                     Spacer()
                     Text("LIMIT USED")
-                    Text("RESETS").frame(width: 88, alignment: .trailing)
+                    Text("RESETS").frame(width: 105, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundStyle(.secondary)
                 .padding(.horizontal, 23).padding(.bottom, 4)

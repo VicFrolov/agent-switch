@@ -254,6 +254,24 @@ class PickerTests(unittest.TestCase):
         (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "changed@example.org"}}))
         self.assertFalse(self.cli["usage"]("default"))
 
+    def test_reset_times_follow_local_clock_with_am_pm(self):
+        from datetime import datetime, timezone
+        midnight = int(datetime(2026, 7, 1, tzinfo=timezone.utc).timestamp())
+        self.addCleanup(time.tzset)
+        with patch("time.time", return_value=midnight - 60):
+            for profile in ("default", "codex:default"):
+                self.cli["save_usage"](profile, [(300, 10, midnight), (10080, 50, midnight + 12 * 3600)])
+                for zone, first, second in (
+                    ("UTC", "Wed 12:00 AM", "Wed 12:00 PM"),
+                    ("America/Los_Angeles", "Tue 5:00 PM", "Wed 5:00 AM"),
+                    ("Asia/Kolkata", "Wed 5:30 AM", "Wed 5:30 PM"),
+                ):
+                    with self.subTest(profile=profile, zone=zone), patch.dict(os.environ, TZ=zone):
+                        time.tzset()
+                        usage = self.cli["usage"](profile)
+                        self.assertEqual([m["reset"] for m in usage["meters"]], [first, second])
+                        self.assertEqual(usage["details"], f"5h resets {first}  ·  7d resets {second}")
+
     def test_codex_app_server_reports_actual_windows_and_token_totals(self):
         home = self.default.parent
         binary = home / ".local/bin/codex"

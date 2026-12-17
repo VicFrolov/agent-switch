@@ -86,7 +86,7 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 ## Account usage
 
-Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in local time. For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
+Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in your Mac’s local time, such as **Wed 2:30 PM**. For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
 
 Readings older than five minutes refresh when you open the picker. **Refresh** (⌘R) or `cs --usage` checks again. If a reading is unavailable, the picker keeps the last unexpired reading and its age. You can still switch accounts.
 
