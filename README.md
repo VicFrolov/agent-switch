@@ -21,9 +21,15 @@ Counts reflect eligible chats. **Review** opens a preview. Check the list, then 
 
 ## Skip repeated Claude prompts
 
-**Only add trusted accounts.** Claude profiles share local history, settings and tools. Continuing a chat shares its history and files Claude read with the destination account.
+If Claude asks to copy the session in every pane, choose **Don’t ask again** when offered. To skip the account dialog in **all new zsh panes** on [Claude Code 2.1.339+](https://github.com/anthropics/claude-code/releases/tag/v2.1.339), add this line to `~/.zshrc` on each Mac.
 
-Choose **Don’t ask again** if Claude offers it. To skip the account dialog in one new session on [Claude Code 2.1.339+](https://github.com/anthropics/claude-code/releases/tag/v2.1.339), run `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 cs default`. [Set this up for new panes](docs/guide.md#claude-account-prompts).
+```sh
+export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
+```
+
+Open new panes or restart Claude from a shell that has loaded the setting. Existing chats keep their original environment. Agent Switch still asks you to confirm group switches.
+
+**Use only with trusted accounts.** Claude profiles share local history, settings and tools. This setting also affects Claude outside Agent Switch. The destination account can see the chat and files Claude read. [Limit it to one session or undo it](docs/guide.md#claude-account-prompts).
 
 ## Terminal commands
 
