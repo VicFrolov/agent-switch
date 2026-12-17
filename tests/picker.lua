@@ -35,7 +35,25 @@ local stub = {
   end,
   exec = function(argv, opts)
     local data = state
-    if argv[2] == "_picker" then
+    if argv[1]:find("AgentPanel", 1, true) then
+      local question = rex.json.decode(opts.stdin)
+      table.insert(questions, question)
+      local answer = table.remove(responses, 1) or ""
+      if question.draft then
+        assert(question.draft == "Review me" and (answer == "" or answer == "copied"))
+        if state.editorFailure then return {ok = false} end
+      elseif answer ~= "" then
+        local found = false
+        for _, item in ipairs(question.items) do if item.id == answer then found = true end end
+        assert(found, "Missing native choice " .. answer)
+      end
+      data = {id = answer}
+    elseif argv[2] == "_draft" then
+      local source = rex.json.decode(opts.stdin)
+      assert(source.cwd == "/tmp" and source.profile == state.profile and source.pid == 9)
+      assert(source.id == state.id and not argv[3])
+      data = {text = "Review me", hint = "Review before copying"}
+    elseif argv[2] == "_picker" then
       assert(argv[3] == "42" and argv[4] == here)
       data.scopes = scopes
     elseif argv[2] == "_remember" then
@@ -104,7 +122,10 @@ local function open(initial, ...)
   for _, row in ipairs(questions[1].items) do
     assert(row.id ~= "settings" and row.id ~= "*" and row.id ~= "+codex")
     if row.id == "default" then assert(row.detail == "5h 70% used") end
-    if row.title:find("✓", 1, true) then
+    if row.active then
+      count = count + 1
+      assert(row.id == state.profile and row.provider and not row.subtitle:find("Active here"))
+    elseif row.title:find("✓", 1, true) then
       count = count + 1
       assert(row.id == state.profile and row.subtitle:find("Active here"))
     end
@@ -167,6 +188,24 @@ assert(questions[2].items[1].id == "pane")
 claude.pending = {count = 1, target = "personal"}
 open(claude, "@pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
+claude.native, codex.native = true, true
+open(claude, "codex:default", "handoff")
+assert(not command and not split and not paste and #questions == 3)
+assert(questions[2].selectedID == "split" and questions[2].items[2].id == "handoff")
+open(claude, "codex:default", "handoff", "copied")
+assert(split.anchor_id == here and split.layout.options.command[6] == "codex:default")
+assert(not command and not paste and not split.layout.options.command[7])
+open(codex, "personal", "handoff", "copied")
+assert(split.layout.options.command[6] == "personal" and not command and not paste)
+assert(scopes.claude == "session" and scopes.codex == "pane")
+open(claude, "personal")
+for _, row in ipairs(questions[2].items) do assert(row.id ~= "handoff") end
+claude.editorFailure = true
+local opened, message = pcall(open, claude, "codex:default", "handoff", "copied")
+assert(not opened and message:find("editor") and not split and not command and not paste)
+claude.editorFailure = nil
 stale = true
+assert(not pcall(open, claude, "codex:default", "handoff") and not command and not split)
+claude.native = false
 local ok, reason = pcall(open, claude, "personal", "pane")
 assert(not ok and reason:find("pane changed") and not command and scopes.claude == "session")

@@ -15,7 +15,7 @@ git clone https://github.com/VicFrolov/agent-switch.git
 cd agent-switch
 ```
 
-Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone. With Apple Command Line Tools, the installer builds the larger panel locally from `AgentPanel.swift`. Use `./install.sh --compact` to keep the smaller Rex command palette. That picker also works without Swift.
+Run `./install.sh` for zsh and Rex, or `./install.sh --no-rex` for zsh alone. With Apple Command Line Tools, the installer builds the native panel locally from `AgentPanel.swift`. Use `./install.sh --compact` to keep the smaller Rex command palette. That picker also works without Swift.
 
 Open a **new shell** and run `cs --version` and `cs list`. The two default profiles use your normal Claude and Codex locations. A profile in the list can still need a login. Confirm the signed-in identity with `/status` in the agent.
 
@@ -42,13 +42,21 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 **Already in a chat when you installed?** Older sessions keep their original launcher. For an unmanaged Claude chat, select the destination Claude profile first. If prompted, type `/exit`, then `cs resume` in the same pane and directory within 15 minutes. To change agents from a session without a launcher, exit to the shell and run the command shown in the picker. For example, run `cs codex:default`. A Rex pane launched directly without a shell can close on exit. Use a split in that case.
 
+## Hand off between agents
+
+In the native Rex panel, press **⌘⇧A**, choose a profile for the other agent and select **Hand off to Codex…** or **Hand off to Claude…**. Edit the draft, then choose **Copy & open split** (⌘Return). In the new chat, press **⌘V** and review before pressing Return. Your original chat and its connections stay open.
+
+The draft uses the latest user message and available reply from the matching local chat, plus the Git branch and changed paths when available. These can include sensitive text and unrelated work. Remove anything you don’t want to share. If Agent Switch cannot match a Claude session or a single open Codex transcript to the pane and folder, fill in the outline yourself.
+
+Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain it. Cancel with **Esc** before copying to leave the clipboard and panes alone. To start fresh, choose **Open … beside …**.
+
 ## Switch multiple chats
 
 Press **⌘⇧A** and choose the destination profile. **This pane** affects only the current chat. **This Rex session** and **All Rex sessions** show the number of eligible chats. Review the list and confirm. If two options affect identical chats, only the narrower option appears.
 
 The picker highlights your last confirmed choice separately for Claude and Codex. The compact picker puts it first. If that choice is unavailable, the first available option is highlighted. Cancelling leaves your preference unchanged. Group switches still require confirmation.
 
-A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. Choosing the other agent from a chat offers a single chat or a split. To carry context over, ask the original agent for a short summary of the goal, decisions, files changed, and remaining work. Review the summary before sharing it with the other agent.
+A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. [Handoffs](#hand-off-between-agents) apply to one chat at a time.
 
 From a shell, replace `work` with a saved nickname. Omit `--preview` to review and confirm.
 
@@ -80,7 +88,7 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in local time. For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
 
-Readings older than five minutes refresh when you open the picker. **Refresh usage** or `cs --usage` checks again. If a reading is unavailable, the picker keeps the last unexpired reading and its age. You can still switch accounts.
+Readings older than five minutes refresh when you open the picker. **Refresh** (⌘R) or `cs --usage` checks again. If a reading is unavailable, the picker keeps the last unexpired reading and its age. You can still switch accounts.
 
 - **Claude** checks the built-in [`/usage` screen](https://code.claude.com/docs/en/commands) in a separate, short-lived [safe-mode CLI](https://code.claude.com/docs/en/cli-reference) for each profile. No model prompt is sent. The check needs a project that profile already trusts in the current directory or a running Claude session. It never accepts trust prompts. It reads the five-hour and all-model weekly limits on supported English screens. A model-specific week or extra credits can have separate limits.
 - New managed Claude sessions also receive [status line readings](https://code.claude.com/docs/en/statusline) after a response on supported plans. A temporary settings file forwards input to your existing status command. Project status line overrides and custom settings files can prevent this. Your Claude settings remain unchanged.
@@ -112,7 +120,7 @@ In a fresh interactive zsh shell, standard `claude` and bare `codex` launches us
 - **Connections** restart with the agent. Local MCP servers can reconnect. OAuth services, workspace trust and account-specific connectors may need approval or sign-in again. Unsent text and running tasks do not transfer.
 - **Claude storage** uses separate sign-in directories. Existing project histories, plans, file history, tasks, skills, commands, agents, rules, plugins, settings, keybindings and CLAUDE.md can be linked back to `~/.claude`. Editing shared files affects both profiles.
 - **Codex storage** uses `~/.codex` for the default and a separate [CODEX_HOME](https://developers.openai.com/codex/config-advanced/) per added profile. Each has its own local chat history, user configuration and login flow. The picker uses profile nicknames. It does not read Codex tokens. Project rules, the working directory, shell environment and machine-level integrations can still be shared.
-- **Changing agents** starts an independent conversation. No transcript, prompt, model flags or MCP session is forwarded between providers. Use the original profile's resume picker when you come back.
+- **Changing agents** starts an independent conversation. The new agent has its own history, model settings and MCP connections. Agent Switch never submits a prompt for you. Use the original profile's resume picker when you come back.
 
 ## Troubleshooting
 

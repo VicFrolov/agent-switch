@@ -35,6 +35,81 @@ class PickerTests(unittest.TestCase):
             self.cli["remote"]([str(pid), "test-pane"])
         return json.loads(output.getvalue()).get("profile")
 
+    def test_handoff_uses_only_this_claude_exchange_and_git_status(self):
+        cwd = self.default.parent / "demo"
+        cwd.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+        (cwd / "example.md").write_text("private file contents")
+        self.session(self.default, 20)
+        record = self.default / "sessions/20.json"
+        data = json.loads(record.read_text())
+        record.write_text(json.dumps(dict(data, cwd=str(cwd))))
+        sid = data["sessionId"]
+        state = dict(profile="default", pid=20, id=sid, cwd=str(cwd))
+        root = self.default / "projects/demo"
+        root.mkdir(parents=True)
+        def row(role, content, **flags):
+            return dict(type=role, sessionId=sid, message=dict(role=role, content=content), **flags)
+        messages = [
+            row("user", "private previous task"), row("assistant", "private previous answer"),
+            row("user", [dict(type="text", text="Improve the picker")]),
+            row("user", [dict(type="tool_result", content="private tool")]),
+            row("assistant", [dict(type="thinking", thinking="private reasoning"),
+                              dict(type="text", text="Updated spacing\n\x1b[32mDone")]),
+            row("user", "private system", isMeta=True), row("user", "private child", isSidechain=True),
+            row("user", "private summary", isCompactSummary=True),
+            dict(row("user", "private other session"), sessionId=str(uuid.uuid4())),
+        ]
+        log = root / (sid + ".jsonl")
+        log.write_text("\n".join(map(json.dumps, messages)))
+        (root / (str(uuid.uuid4()) + ".jsonl")).write_text(json.dumps(row("user", "private new chat")))
+        draft = self.cli["handoff_draft"](state)["text"]
+        self.assertIn("Improve the picker", draft)
+        self.assertIn("Updated spacing", draft)
+        self.assertIn("?? example.md", draft)
+        self.assertNotIn("private", draft)
+        self.assertNotIn("\x1b", draft)
+        for change in [dict(id=str(uuid.uuid4())), dict(pid=21), dict(profile="work"), dict(cwd=str(root))]:
+            draft = self.cli["handoff_draft"](dict(state, **change))
+            self.assertIn("No verified messages", draft["hint"])
+            self.assertNotIn("Improve the picker", draft["text"])
+        log.write_text("incomplete")
+        self.assertIn("No verified messages", self.cli["handoff_draft"](state)["hint"])
+
+    def test_handoff_requires_one_exact_codex_rollout(self):
+        cwd = self.default.parent.resolve()
+        folder = cwd / ".codex/sessions/2026/01/01"
+        folder.mkdir(parents=True)
+        state = dict(profile="codex:default", pid=42, cwd=str(cwd))
+        sid = str(uuid.uuid4())
+        path = folder / ("rollout-date-" + sid + ".jsonl")
+        rows = [
+            dict(type="session_meta", payload=dict(id=sid, cwd=str(cwd), source="cli")),
+            dict(type="event_msg", payload=dict(type="user_message", message="Change the icon")),
+            dict(type="response_item", payload=dict(type="reasoning", message="private reasoning")),
+            dict(type="event_msg", payload=dict(type="agent_message", phase="final_answer", message="Changed it")),
+            dict(type="event_msg", payload=dict(type="agent_message", phase="commentary", message="private status")),
+        ]
+        path.write_text("\n".join(map(json.dumps, rows)))
+        other = folder / "rollout-other.jsonl"
+        other.write_text(path.read_text())
+        outside = cwd / path.name
+        outside.write_text(path.read_text())
+        cli = self.cli["last_exchange"].__globals__
+        with patch.dict(cli, open_files=lambda pid: {path} if pid == 42 else set()):
+            self.assertEqual(cli["last_exchange"](state, cwd), ("Change the icon", "Changed it"))
+            self.assertEqual(cli["last_exchange"](state, folder), ("", ""))
+            self.assertEqual(cli["last_exchange"](dict(state, pid=43), cwd), ("", ""))
+            self.assertEqual(cli["last_exchange"](dict(state, profile="codex:work"), cwd), ("", ""))
+        for files in ({path, other}, {other}, {outside}):
+            with patch.dict(cli, open_files=lambda pid: files):
+                self.assertEqual(cli["last_exchange"](state, cwd), ("", ""))
+
+        rows[0]["payload"]["source"] = {"subagent": "review"}
+        path.write_text("\n".join(map(json.dumps, rows)))
+        with patch.dict(cli, open_files=lambda pid: {path}):
+            self.assertEqual(cli["last_exchange"](state, cwd), ("", ""))
+
     def test_matches_the_foreground_process_across_profiles(self):
         self.session(self.default, 20)
         self.session(self.other, 21)

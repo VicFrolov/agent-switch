@@ -52,6 +52,7 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "9df4de907cd71efba18142a54f3ac0e0a61169dd6456e653e712c4232414b5a0",
         "c7ae1a1be2a92075e14b1c7fbf6edc3e7dc7246f1588c4b0e7738add6eea99bf",
         "f309e1756e09406c4f5e10c5b4e5de50163da7e7be4a155e0e7106387b113cbb",
         "d924e0e1fb4cf87a179ea5bce9e786ef4fca0068eddb4488246d99aaffa4fd1c",
@@ -61,6 +62,7 @@ old = {
     },
     interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
     picker: {
+        "54ac0791b4cef1d43578a445c39243786e6190a601fa4ce7aa4a480cd3089bd5",
         "f010a71216312014bae5184c3c9d503d5d46e3555f782c081eba101cfe37ce67",
         "a8c3e332ff6658a62e062730fdbff3c3314a5f15a44ec230826e4bad4d0e7aa5",
         "468bb7dec39d49cbab520fa71e9a906bad4f48700432e75adb1ff371c044a32e",
@@ -178,7 +180,7 @@ def plan_panel():
             print(build.stderr.decode(errors="replace"), file=sys.stderr)
     if before is not None:
         sys.exit("Could not update the native panel. Use --compact for the built-in picker.")
-    print("Using the built-in Rex picker. Install Apple Command Line Tools for the larger panel.")
+    print("Using the built-in Rex picker. Install Apple Command Line Tools for the native panel.")
 
 
 if use_rex:

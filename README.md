@@ -14,9 +14,9 @@ The checkmark shows the active account. Choose a profile, then **This pane**, **
 
 - **Claude** waits for idle and resumes your chat. Save drafts first. Claude may ask to copy it or reconnect MCP servers.
 - **Codex** starts a fresh chat on the new profile after `/exit`.
-- **Changing agents?** Open the other agent beside your current chat to keep both running. Each has its own history.
+- **Claude ↔ Codex** — Choose [**Hand off…**](docs/guide.md#hand-off-between-agents) to edit a note and open a split. Paste it with **⌘V** when ready. Your original chat stays open.
 
-See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh usage** checks again without interrupting open chats.
+See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh** checks again without interrupting open chats.
 
 ### Terminal commands
 
@@ -34,7 +34,7 @@ Press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker during a `cs` sess
 
 ## Install
 
-You’ll need zsh, Python 3.9+, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Start one Claude chat first. [Codex](https://developers.openai.com/codex/cli/) and [Rex](https://www.superlogical.com/rex) are optional. Apple Command Line Tools enable the larger Mac panel.
+You’ll need zsh, Python 3.9+, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Start one Claude chat first. [Codex](https://developers.openai.com/codex/cli/) and [Rex](https://www.superlogical.com/rex) are optional. Apple Command Line Tools enable the native panel and handoffs.
 
 ```sh
 git clone https://github.com/VicFrolov/agent-switch.git

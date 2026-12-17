@@ -27,9 +27,14 @@ local function pick(question)
     end
     native = false
   end
+  if question.draft then error("Could not open the editor. No new chat was started.", 0) end
   local compact = {}
   for _, row in ipairs(question.items) do
     local item = {id = row.id, title = row.title, subtitle = row.subtitle, detail = row.detail}
+    if row.active then
+      item.title = "✓  " .. item.title
+      item.subtitle = "Active here  ·  " .. item.subtitle
+    end
     if row.id == question.selectedID then table.insert(compact, 1, item) else table.insert(compact, item) end
   end
   local value, why = rex.ui.pick{title = question.title, items = compact}
@@ -102,7 +107,7 @@ end
 
 local function verify(id, proc)
   local live = process(id)
-  if not live or live.pid ~= proc.pid then error("The pane changed. Choose again.", 0) end
+  if not live or live.pid ~= proc.pid or live.cwd ~= proc.cwd then error("The pane changed. Choose again.", 0) end
 end
 
 local function switch_claude(id, proc, state, choice)
@@ -151,6 +156,20 @@ local function chat_count(n)
   return n .. (n == 1 and " chat" or " chats")
 end
 
+local function verify_chat(id, proc, state)
+  verify(id, proc)
+  local current = accounts(id, proc, "inspect", proc.name or "")
+  if current.id ~= state.id or current.pid ~= state.pid or current.profile ~= state.profile
+      or current.agent ~= state.agent then
+    error("The chat changed. Choose again.", 0)
+  end
+  return current
+end
+
+local icons = {
+  pane = "rectangle", session = "rectangle.split.2x1", rex = "square.stack",
+  split = "rectangle.split.2x1", handoff = "doc.on.clipboard", paste = "terminal", manual = "terminal",
+}
 local function choose_scope(id, proc, state, name)
   local is_codex = name:sub(1, 6) == "codex:"
   local agent = is_codex and "Codex" or "Claude"
@@ -160,7 +179,7 @@ local function choose_scope(id, proc, state, name)
   local same = name == state.profile
   local items, panes = {}, {}
   local function option(key, text, note, detail)
-    table.insert(items, {id = key, title = text, subtitle = note, detail = detail})
+    table.insert(items, {id = key, title = text, subtitle = note, detail = detail, symbol = icons[key]})
   end
 
   local ok, plans
@@ -202,6 +221,9 @@ local function choose_scope(id, proc, state, name)
     end
     if changing_agent then
       option("split", "Open " .. agent .. " beside " .. current_agent, "Keep this chat running. Start a separate chat in the same folder.")
+      if native then
+        option("handoff", "Hand off to " .. agent .. "…", "Review a note for a new chat beside this one.")
+      end
       local warning = "New chat. Your " .. current_agent .. " conversation stays with " .. current_agent .. "."
       if state.can_queue then
         option("pane", "Start " .. agent .. " here after /exit", warning)
@@ -233,13 +255,21 @@ local function choose_scope(id, proc, state, name)
     if decision ~= "yes" then return end
     verify(id, proc)
     invoke({cli, "_group", action, id, name, plan.stamp})
+  elseif action == "handoff" and changing_agent and native then
+    verify_chat(id, proc, state)
+    local draft = invoke({cli, "_draft"}, rex.json.encode({
+      cwd = proc.cwd, pid = state.pid or proc.pid, profile = state.profile, id = state.id,
+    }))
+    local decision = pick{title = "Hand off to " .. title(name), hint = draft.hint,
+      draft = draft.text, items = {{id = "cancel", title = "Cancel"}}}
+    if decision == "copied" then
+      verify_chat(id, proc, state)
+      split(id, proc, name)
+    end
+    return
   elseif action == "pane" then
-    verify(id, proc)
+    local current = verify_chat(id, proc, state)
     if is_claude_switch then
-      local current = accounts(id, proc, "inspect", proc.name or "")
-      if current.id ~= state.id or current.pid ~= state.pid or current.profile ~= state.profile then
-        error("The chat changed. Choose again.", 0)
-      end
       if not current.idle and current.can_queue then
         if not ok then error(plans, 0) end
         local row = plans.pane.rows[1]
@@ -284,10 +314,9 @@ local function show_accounts(ctx)
   local items = {}
   for _, item in ipairs(state.profiles) do
     local active = item.name == state.profile
-    local prefix = active and not native and "✓  " or ""
     local subtitle = item.name:sub(1, 6) == "codex:" and "OpenAI Codex" or item.email or "Claude Code"
-    if active then subtitle = "Active here  ·  " .. subtitle end
-    table.insert(items, {id = item.name, title = prefix .. title(item.name), active = active,
+    table.insert(items, {id = item.name, title = title(item.name), active = active,
+      provider = item.name:sub(1, 6) == "codex:" and "codex" or "claude",
       subtitle = subtitle, meters = item.meters and #item.meters > 0 and item.meters or nil,
       age = item.age, details = item.details, detail = item.usage or "Refresh usage"})
   end
@@ -301,7 +330,7 @@ local function show_accounts(ctx)
   table.insert(items, {id = "+", title = "＋ Add account…"})
   table.insert(items, {id = "@refresh", title = "Refresh usage"})
   local choice = pick{title = "Agent Accounts", items = items, accounts = true,
-    refreshing = state.refreshing, selectedID = state.profile, hint = "Select an account to see your options."}
+    refreshing = state.refreshing, selectedID = state.profile}
   if not choice then return end
   if choice == "@refresh" then
     rex.exec({cli, "--usage"}, {timeout = 90})
@@ -312,8 +341,8 @@ local function show_accounts(ctx)
     accounts(id, proc, "next", tostring(state.pid), state.profile)
   elseif choice == "+" then
     local agent = pick{title = "Add account in a split", items = {
-      {id = "claude", title = "Claude Code", subtitle = "Shares local history and settings."},
-      {id = "codex", title = "OpenAI Codex", subtitle = "Uses a separate Codex home."},
+      {id = "claude", provider = "claude", title = "Claude Code", subtitle = "Shares local history and settings."},
+      {id = "codex", provider = "codex", title = "OpenAI Codex", subtitle = "Uses a separate Codex home."},
     }}
     if agent and agent ~= "back" then return add(id, proc, agent) end
   else

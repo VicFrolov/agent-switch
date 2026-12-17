@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -123,15 +123,20 @@ def codex_login(name, new):
     cache_file(name).unlink(missing_ok=True)
 
 
+def open_files(pid):
+    files = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(int(pid)), "-Fn"],
+                           capture_output=True, text=True, errors="replace", timeout=2)
+    if files.returncode:
+        return set()
+    return {Path(line[1:]) for line in files.stdout.splitlines() if line.startswith("n/")}
+
+
 def detect_codex(pid):
     # Match an open Codex state database without opening auth files or reading process environments.
     try:
-        files = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(int(pid)), "-Fn"],
-                               capture_output=True, text=True, timeout=2)
+        homes = {path.parent for path in open_files(pid) if re.fullmatch(r"(logs|state)_[0-9]+[.]sqlite", path.name)}
     except (OSError, subprocess.TimeoutExpired):
         return None
-    homes = {Path(line[1:]).parent for line in files.stdout.splitlines()
-             if line.startswith("n/") and re.fullmatch(r"(logs|state)_[0-9]+[.]sqlite", Path(line).name)}
     found = [name for name in codex_names() if codex_home(name).resolve() in homes]
     return found[0] if len(found) == 1 else None
 
@@ -680,6 +685,86 @@ def remember_scope(agent, scope):
         saved = last_scopes()
         saved[agent] = scope
         write_json(SETTINGS, saved)
+
+
+def last_exchange(state, cwd):
+    name, pid = state["profile"], int(state["pid"])
+    is_codex = codex(name)
+    if is_codex:
+        root = (codex_home(name) / "sessions").resolve()
+        files = [path for path in open_files(pid) if path.match("rollout-*.jsonl")]
+    else:
+        sid = snapshot(name, pid)["id"]
+        if sid != state["id"]:
+            return "", ""
+        record = read_json(folder(name) / "sessions" / f"{pid}.json")
+        if record.get("sessionId") != sid or Path(record["cwd"]).resolve() != cwd:
+            return "", ""
+        root = (folder(name) / "projects").resolve()
+        files = list(root.glob(f"*/{sid}.jsonl"))
+    if len(files) != 1 or not files[0].resolve().is_relative_to(root) or not files[0].is_file():
+        return "", ""
+
+    task, reply = "", ""
+    with files[0].open(encoding="utf-8") as log:
+        if is_codex:
+            meta = json.loads(log.readline())
+            info = meta["payload"]
+            if (meta["type"] != "session_meta" or info.get("source") != "cli" or Path(info["cwd"]).resolve() != cwd
+                    or not files[0].stem.endswith("-" + str(uuid.UUID(info["id"])))):
+                return "", ""
+        for line in log:
+            row = json.loads(line)
+            if is_codex:
+                if row.get("type") != "event_msg":
+                    continue
+                event = row["payload"]
+                role = {"user_message": "user", "agent_message": "assistant"}.get(event.get("type"))
+                if role == "assistant" and event.get("phase") not in (None, "final_answer"):
+                    continue
+                text = event.get("message")
+            else:
+                role = row.get("type")
+                if (role not in ("user", "assistant") or row.get("sessionId") != sid or row.get("isMeta")
+                        or row.get("isSidechain") or row.get("isSynthetic") or row.get("isCompactSummary")):
+                    continue
+                message = row["message"]
+                if message.get("role") != role:
+                    continue
+                text = message.get("content")
+                if isinstance(text, list):
+                    if role == "user" and any(part.get("type") != "text" for part in text):
+                        continue
+                    text = "\n".join(part["text"] for part in text if part.get("type") == "text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if role == "user":
+                task, reply = text.strip(), ""
+            elif role == "assistant" and task:
+                reply = text.strip()
+    return task, reply
+
+
+def handoff_draft(state):
+    cwd = Path(state["cwd"]).resolve()
+    try:
+        task, reply = last_exchange(state, cwd)
+    except (Problem, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        task, reply = "", ""
+    changes = ""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        git = subprocess.run(["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                              "status", "--branch", "--porcelain=v1", "--ignore-submodules=all"],
+                             cwd=cwd, capture_output=True, text=True, errors="replace", timeout=2)
+        if git.returncode == 0:
+            changes = "\n\nLocal Git status (may include unrelated changes)\n" + git.stdout.rstrip()
+    hint = ("Draft from the latest messages in this chat. Remove anything private before copying."
+            if task else "No verified messages for this chat. Fill in the context before copying.")
+    note = (f"Continue the work in {cwd.name or cwd}.\n\n"
+            f"Task\n{task or '[Describe the goal]'}\n\n"
+            f"Progress and decisions\n{reply or '[Add important context]'}{changes}\n\n"
+            "Next steps\n[What should happen next?]")
+    return {"text": "".join(c for c in note if c.isprintable() or c in "\n\t"), "hint": hint}
 
 
 def picker(args):
@@ -1296,6 +1381,8 @@ def main(args):
     elif args == ["list"]:
         for name in names() + codex_names():
             print(name if codex(name) else f"{name}   {label(name)}")
+    elif args == ["_draft"]:
+        print(json.dumps(handoff_draft(json.load(sys.stdin))))
     elif args[:1] == ["_picker"] and len(args) == 4:
         picker(args[1:])
     elif args[0] == "_remember" and len(args) == 3:

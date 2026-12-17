@@ -9,14 +9,14 @@ struct Meter: Decodable {
 
 struct Choice: Decodable, Identifiable {
     let id, title: String
-    let subtitle, detail, symbol, age, details: String?
+    let subtitle, detail, symbol, age, details, provider: String?
     let meters: [Meter]?
     let active: Bool?
 }
 
 struct Question: Decodable {
     let title: String
-    let hint, selectedID: String?
+    let hint, selectedID, draft: String?
     let items: [Choice]
     let accounts, refreshing: Bool?
 }
@@ -37,13 +37,14 @@ struct LimitBar: View {
         HStack(spacing: 9) {
             Text(meter.window).frame(width: 32, alignment: .trailing)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.18)).frame(width: 90)
-                Capsule().fill(color).frame(width: 0.9 * min(100, max(0, meter.percent)))
-            }.frame(height: 8)
-            Text(String(format: "%g%%", meter.percent))
-                .fontWeight(.semibold).monospacedDigit().frame(width: 51, alignment: .trailing)
-            Text(meter.reset).foregroundStyle(.secondary).frame(width: 89, alignment: .trailing)
-        }.font(.system(size: 14))
+                Capsule().fill(Color.secondary.opacity(0.18)).frame(width: 81)
+                Capsule().fill(color).frame(width: 0.81 * min(100, max(0, meter.percent)))
+            }.frame(height: 6)
+            Text(meter.percent.formatted(.number.precision(.fractionLength(0...1))) + "%")
+                .fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+                .frame(width: 46, alignment: .trailing)
+            Text(meter.reset).foregroundStyle(.secondary).frame(width: 83, alignment: .trailing)
+        }.font(.system(size: 13))
     }
 }
 
@@ -51,7 +52,6 @@ struct Reading: Decodable {
     let name: String
     let meters: [Meter]?
     let age, details: String?
-    let tokens: Int?
 }
 
 struct Panel: View {
@@ -69,55 +69,63 @@ struct Panel: View {
         _selected = State(initialValue: rows.firstIndex { $0.id == question.selectedID } ?? 0)
     }
 
-    var rowHeight: CGFloat { accounts ? 76 : 68 }
+    var rowHeight: CGFloat { accounts ? 67 : 60 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(question.title).font(.system(size: 22, weight: .semibold))
-                    if let hint = question.hint {
-                        Text(hint).font(.system(size: 15)).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
                 if accounts {
+                    Text(question.title).font(.system(size: 19, weight: .semibold))
+                    Spacer()
                     Button { refresh(force: true) } label: {
-                        Label(refreshing ? "Refreshing…" : "Refresh usage", systemImage: "arrow.clockwise")
-                    }.controlSize(.large).disabled(refreshing).keyboardShortcut("r", modifiers: [.command])
+                        Label(refreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain).disabled(refreshing).keyboardShortcut("r", modifiers: [.command])
+                    .help("Refresh account usage")
+                } else {
+                    Button { finish("back") } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                            .frame(width: 26, height: 26).background(.quaternary, in: Circle())
+                    }.buttonStyle(.plain).help("Back")
+                    Text(question.title).font(.system(size: 18, weight: .semibold)).lineLimit(2)
+                    Spacer()
                 }
-            }.padding(.horizontal, 22).padding(.top, 19).padding(.bottom, 15)
+            }.padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 12)
             if accounts {
                 HStack {
                     Text("ACCOUNT")
                     Spacer()
                     Text("LIMIT USED")
-                    Text("RESETS").frame(width: 95, alignment: .trailing)
+                    Text("RESETS").frame(width: 88, alignment: .trailing)
                 }
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                .padding(.horizontal, 30).padding(.bottom, 8)
+                .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundStyle(.secondary)
+                .padding(.horizontal, 23).padding(.bottom, 4)
             }
             ScrollViewReader { reader in
                 ScrollView {
-                    VStack(spacing: 4) {
+                    LazyVStack(spacing: 2) {
                         ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
                             row(item, index).id(index)
                         }
-                    }.padding(.horizontal, 12).padding(.vertical, 3)
+                    }.padding(.horizontal, 10).padding(.vertical, 2)
                 }
                 .onAppear { reader.scrollTo(selected, anchor: .center) }
                 .onChange(of: selected) { _, value in reader.scrollTo(value, anchor: .center) }
-            }.frame(height: min(CGFloat(choices.count) * (rowHeight + 4) + 6, 445))
-            Divider().padding(.top, 9)
+            }.frame(height: min(CGFloat(choices.count) * (rowHeight + 2) + 4, 390))
+            Divider().padding(.top, 7)
             HStack(spacing: 14) {
                 if accounts {
-                    Button { finish("+") } label: { Label("Add account", systemImage: "plus") }
-                } else {
-                    Button("Back") { finish("back") }
+                    Button { finish("+") } label: {
+                        Label("Add account", systemImage: "plus.circle").font(.system(size: 13, weight: .medium))
+                    }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
                 }
                 Spacer()
-                Text("↑ ↓  Navigate     ↩  Choose     Esc  Close").font(.system(size: 13)).foregroundStyle(.secondary)
-            }.padding(.vertical, 12).padding(.horizontal, 22).controlSize(.regular)
-        }.frame(width: 712).background(Color(nsColor: .windowBackgroundColor))
+                keyHint("↑ ↓", "Navigate")
+                keyHint("↩", "Choose")
+                keyHint("esc", "Close")
+            }.padding(.vertical, 11).padding(.horizontal, 21)
+        }.frame(width: 656).background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             if question.refreshing == true { refresh(force: false) }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -133,6 +141,14 @@ struct Panel: View {
                 return nil
             }
         }
+    }
+
+    func keyHint(_ key: String, _ text: String) -> some View {
+        HStack(spacing: 5) {
+            Text(key).font(.system(size: 11, weight: .medium)).padding(.horizontal, 5).frame(height: 18)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+            Text(text).font(.system(size: 12))
+        }.foregroundStyle(.secondary)
     }
 
     func refresh(force: Bool) {
@@ -163,35 +179,107 @@ struct Panel: View {
     func row(_ item: Choice, _ index: Int) -> some View {
         let reading = readings[item.id]
         let bars = reading.map { $0.meters ?? [] } ?? item.meters ?? []
-        let active = item.active == true
         let highlighted = index == selected
-        let background = hover == item.id ? Color.secondary.opacity(0.12) : Color(nsColor: .controlBackgroundColor)
+        let tint: Color
+        let icon: String
+        switch item.provider {
+        case "claude": (tint, icon) = (.orange, "sun.max.fill")
+        case "codex": (tint, icon) = (.teal, "terminal")
+        default: (tint, icon) = (.accentColor, item.symbol ?? "arrow.right")
+        }
+        let fill = highlighted ? Color.accentColor.opacity(0.11) : (hover == item.id ? Color.secondary.opacity(0.09) : .clear)
         return Button { finish(item.id) } label: {
-            HStack(spacing: 13) {
-                Image(systemName: active ? "checkmark.circle.fill" : item.symbol ?? "circle")
-                    .font(.system(size: 21)).foregroundColor(active ? .accentColor : .secondary).frame(width: 24)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(item.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+            HStack(spacing: 11) {
+                Image(systemName: icon).font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(tint).frame(width: 33, height: 33)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(item.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        if item.active == true {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                                .font(.system(size: 14)).accessibilityLabel("Active here")
+                        }
+                    }
                     if let subtitle = item.subtitle {
                         let age = reading?.age ?? item.age
-                        Text(subtitle + (age.map { "  ·  " + $0 } ?? "")).font(.system(size: 14)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(subtitle + (age.map { "  ·  " + $0 } ?? ""))
+                            .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
                 if !bars.isEmpty {
                     VStack(alignment: .trailing, spacing: 5) {
                         ForEach(bars.indices, id: \.self) { LimitBar(meter: bars[$0]) }
                     }.fixedSize()
+                } else if accounts && item.provider != nil {
+                    Text(refreshing ? "Checking usage…" : "No reading yet")
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
                 } else if let detail = item.detail {
-                    Text(reading != nil ? "Check /usage" : detail).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(detail)
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
-            }.padding(.horizontal, 16).frame(height: rowHeight)
-             .background(RoundedRectangle(cornerRadius: 12).fill(highlighted ? Color.accentColor.opacity(0.12) : background))
-             .overlay(RoundedRectangle(cornerRadius: 12).stroke(highlighted ? Color.accentColor.opacity(0.7) : Color.secondary.opacity(0.09)))
+                if !accounts && !item.id.hasPrefix("row") {
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                }
+            }.padding(.horizontal, 13).frame(height: rowHeight)
+             .background(fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(highlighted ? Color.accentColor.opacity(0.45) : .clear))
              .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
         }.help([item.title, item.subtitle, reading?.details ?? item.details ?? item.detail].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+struct HandoffEditor: View {
+    let title: String
+    let hint: String
+    @State var text: String
+    @State private var failed = false
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(title, systemImage: "doc.on.clipboard")
+                .font(.system(size: 18, weight: .semibold))
+            Text(hint).foregroundStyle(.secondary).font(.system(size: 13))
+            TextEditor(text: $text).focused($editing)
+                .font(.system(size: 14)).scrollContentBackground(.hidden)
+                .padding(10).frame(height: 274)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.secondary.opacity(0.25)))
+            Text(failed ? "The clipboard was unavailable. Try again." : "Paste with ⌘V in the new chat, then press Return to send.")
+                .foregroundStyle(.secondary).font(.system(size: 13))
+            HStack {
+                Button("Cancel") { finish() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Copy & open split", action: copyDraft)
+                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.controlSize(.large)
+        }.padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 18).frame(width: 656)
+         .background(Color(nsColor: .windowBackgroundColor))
+         .onAppear {
+             editing = true
+             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                 if event.keyCode == 53 { finish() }
+                 if event.keyCode == 36 && event.modifierFlags.contains(.command) {
+                     copyDraft()
+                     return nil
+                 }
+                 return event
+             }
+         }
+    }
+
+    func copyDraft() {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        guard board.setString(text, forType: .string) else { failed = true; return }
+        finish("copied")
     }
 }
 
@@ -201,7 +289,7 @@ final class CloseHandler: NSObject, NSWindowDelegate {
 
 let input = FileHandle.standardInput.readDataToEndOfFile()
 let question = try JSONDecoder().decode(Question.self, from: input)
-guard !question.items.isEmpty else { finish() }
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
@@ -213,9 +301,24 @@ window.titleVisibility = .hidden
 window.isMovableByWindowBackground = true
 window.level = .floating
 window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-let panel = Panel(question: question)
-guard !panel.choices.isEmpty else { finish() }
-let host = NSHostingView(rootView: panel)
+let host: NSView
+if let draft = question.draft {
+    let menu = NSMenu()
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+    app.mainMenu = menu
+    host = NSHostingView(rootView: HandoffEditor(title: question.title, hint: question.hint ?? "", text: draft))
+} else {
+    let panel = Panel(question: question)
+    guard !panel.choices.isEmpty else { finish() }
+    host = NSHostingView(rootView: panel)
+}
 window.contentView = host
 window.setContentSize(host.fittingSize)
 window.center()
