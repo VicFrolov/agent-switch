@@ -156,6 +156,98 @@ class PickerTests(unittest.TestCase):
             with self.assertRaises(cli["Problem"]):
                 cli["preview"]("session", "missing", "work")
 
+    def test_connected_switch_checks_hosts_and_only_cancels_its_own_jobs(self):
+        cli = self.cli["preview"].__globals__
+        local = dict(channel="local-pane", launcher=10, session="s", place="Local", window="w")
+        state = dict(profile="default", id="current", pid=100, can_queue=True, idle=True)
+        remote = dict(place="Pane 123456", source="default", status="idle")
+        machines = [dict(label="Mini", status="reachable"), dict(label="Alias", status="reachable"),
+                    dict(label="This Mac", status="reachable"), dict(label="Offline", status="down")]
+        calls = []
+        stamp = "first"
+
+        def rex(*args, **kwargs):
+            if args[0] == "hosts":
+                return json.dumps(dict(hosts=machines))
+            return json.dumps(dict(host_id="mini" if args[0] == "-S" and args[1] != "This Mac" else "viewer"))
+
+        def peer(server, op, **args):
+            self.assertEqual(server["label"], "Mini")
+            calls.append(op)
+            if op == "preview":
+                return dict(stamp=stamp, rows=[remote], notes=[])
+            if op == "start":
+                self.assertEqual(args, dict(key="same", target="work", stamp=stamp))
+                return dict(token="mini-job")
+            self.assertEqual(args, dict(token="mini-job"))
+            return dict(rows=[dict(remote, status="cancelled" if op == "cancel" else "waiting for idle")])
+
+        with patch.dict(cli, terminals=lambda *_: [(local, state)], profile_key=lambda _: "same",
+                        rex=rex, peer_request=peer), patch("subprocess.Popen") as follow:
+            def preview():
+                return cli["preview"]("connected", None, "work")
+            initial = preview()
+            self.assertEqual(len(initial["rows"]), 2)
+            self.assertEqual(len(initial["peers"]), 1)
+            self.assertIn("Offline", initial["notes"][0])
+            self.assertFalse(follow.called)
+            stamp = "different"
+            with self.assertRaisesRegex(cli["Problem"], "chats changed"):
+                cli["start_batch"](preview(), initial["stamp"])
+            self.assertNotIn("start", calls)
+            latest = preview()
+            job = cli["start_batch"](latest, latest["stamp"])
+            self.assertEqual(calls.count("start"), 1)
+            self.assertEqual(len(job["rows"]), 1)
+            self.assertEqual(len(cli["group_status"]()["rows"]), 2)
+            with self.assertRaisesRegex(cli["Problem"], "group changed"):
+                cli["group_status"](True, "different")
+            self.assertNotIn("cancel", calls)
+            cancelled = cli["group_status"](True, job["token"])
+            self.assertEqual([r["status"] for r in cancelled["rows"]], ["cancelled", "cancelled"])
+
+    def test_offline_peer_never_turns_a_connected_switch_into_local_only(self):
+        cli = self.cli["preview"].__globals__
+        local = dict(channel="local-pane", launcher=10, session="s", place="Local", window="w")
+        state = dict(profile="default", id="current", pid=100, can_queue=True, idle=True)
+        def rex(*args, **kwargs):
+            if args[0] == "hosts":
+                return json.dumps({"hosts": [{"label": "Mini", "status": "down"}]})
+            return json.dumps({"host_id": "viewer"})
+        with patch.dict(cli, terminals=lambda *_: [(local, state)], profile_key=lambda _: "same", rex=rex):
+            plan = cli["preview"]("connected", None, "work")
+            self.assertFalse(plan["rows"])
+            self.assertIn("Offline", plan["notes"][0])
+            with self.assertRaises(cli["Problem"]):
+                cli["start_batch"](plan, plan["stamp"])
+
+    def test_host_refuses_wrong_identity_and_never_exports_chat_or_path(self):
+        cli = self.cli["host_request"].__globals__
+        row = dict(channel="block:abcdef", launcher=99, source="default", child=100,
+                   chat="private-session", place="private project", status="idle")
+        plan = cli["plan_for"]("rex", "work", [row])
+        request = dict(host="mini", op="preview", target="work", key="same")
+        with patch.dict(cli, rex=lambda *_: '{"host_id":"mini"}', profile_key=lambda _: "same",
+                        preview=lambda *args: plan):
+            for override in (dict(host="other"), dict(key="wrong"), dict(op="unknown"),
+                             dict(op="start", stamp="outdated"), dict(op="cancel", token="")):
+                with self.assertRaises(cli["Problem"]):
+                    cli["host_request"](dict(request, **override))
+            response = cli["host_request"](request)
+            self.assertNotIn("private", json.dumps(response))
+            self.assertEqual(response["rows"][0]["place"], "Pane abcdef")
+
+    def test_unmanaged_claude_is_reported_without_sending_commands(self):
+        cli = self.cli["preview"].__globals__
+        self.session(self.default, 32)
+        tabs = [("window", "example", ["pane-abcdef"])]
+        with patch.dict(cli, rex=lambda *_: "session", windows=lambda *_: tabs, foreground=lambda *_: 32,
+                        contact=lambda *_: self.fail("Unmanaged pane received a command")):
+            plan = cli["preview"]("rex", None, "work")
+            self.assertFalse(plan["rows"])
+            self.assertIn("abcdef", plan["notes"][0])
+            self.assertIn("outside cs", plan["notes"][0])
+
     def test_hosted_picker_checks_the_original_pane_before_confirming(self):
         cli = self.cli["hosted_picker"].__globals__
         tabs = [("w", "Main", ["anchor", "menu", "other"])]

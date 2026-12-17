@@ -10,7 +10,7 @@ Switch **OpenAI Codex** or **Anthropic Claude Code** accounts in one or more mac
 
 In your chat pane, press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts…**
 
-The checkmark shows the active account. Choose a profile, then **This pane**, **This Rex session**, or **All Rex sessions**. The picker remembers your last choice for each agent. Group switches only affect the selected agent and always ask for confirmation.
+The checkmark shows the active account. Choose a profile, then **This pane**, **This Rex session**, **All Rex sessions**, or **All connected Macs**. The picker remembers your last choice for each agent. Group switches only affect the selected agent and always ask for confirmation.
 
 - **Claude** waits for idle and resumes your chat. Save drafts first. Claude may ask to copy it or reconnect MCP servers.
 - **Codex** starts a fresh chat on the new profile after `/exit`.
@@ -18,7 +18,7 @@ The checkmark shows the active account. Choose a profile, then **This pane**, **
 
 See [usage and reset times](docs/guide.md#account-usage) beside each account. **Refresh** checks again without interrupting open chats.
 
-**Two Macs** · Install Agent Switch and sign in separately on each Mac. Press **⌘⇧A** in a [remote Rex session](docs/guide.md#remote-rex-sessions) to choose an account in a split on the host Mac. Group switches stay on that host.
+**Multiple Macs** · Install on each Mac and sign in with the same profile nickname and email. In a local Rex pane, choose [**All connected Macs**](docs/guide.md#remote-rex-sessions) to review eligible chats and skipped hosts.
 
 ### Terminal commands
 
@@ -28,6 +28,7 @@ cs list              # List saved profiles
 cs add work          # Add a Claude account
 cs add codex:work    # Add a Codex account
 cs --usage           # Check limits and reset times
+cs update            # Update this Mac from GitHub
 ```
 
 Press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker during a `cs` session.
@@ -43,5 +44,7 @@ git clone https://github.com/VicFrolov/agent-switch.git
 cd agent-switch
 ./install.sh
 ```
+
+Already installed? Run `cs update` on each Mac. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
 
 [Full guide](docs/guide.md) · [Uninstall](docs/guide.md#uninstall) · [MIT license](LICENSE)

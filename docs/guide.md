@@ -23,6 +23,12 @@ The installer adds `~/.local/bin/claude-switch`, the `cs` shortcut, a zsh integr
 
 The installer stores backups under `~/.local/state/claude-switch/backups`. On install and reinstall it sets the switcher’s state, backup and configuration directories to owner-only access (`0700`). This protects local files from other ordinary macOS users. Claude profiles under the same macOS user still share the data described below.
 
+## Update
+
+Run `cs update` in a shell on each Mac. It downloads the main branch from [VicFrolov/agent-switch](https://github.com/VicFrolov/agent-switch) into a temporary folder and runs the installer. Your working copy stays untouched. The installer keeps your sign-ins and switch preferences, preserves compact and shell-only installs, and checks for edited files. A newer local version stays in place.
+
+For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If you already have a profile named `update`, run `cs --update`. Use `cs --version` to verify the installation. Existing chats keep their original launcher until restarted.
+
 ## First switch
 
 1. Run `cs add personal` or `cs add codex:work` from a shell. In Rex, you can also press **⌘⇧A** and choose **Add account…** followed by **Claude Code** or **OpenAI Codex** to sign in using a split. Choose a nickname such as `Personal` or `Work Account`. The saved names become `personal` and `work-account`. Use your email in the agent's sign-in flow.
@@ -64,6 +70,7 @@ From a shell, replace `work` with a saved nickname. Omit `--preview` to review a
 cs --switch work --scope session --preview
 cs --switch work --scope app
 cs --switch codex:work --scope rex
+cs --switch work --scope connected --preview
 cs --status
 cs --cancel
 ```
@@ -73,6 +80,7 @@ cs --cancel
 | `tab` | Panes in the current Rex tab |
 | `session` | All tabs in the current Rex session |
 | `rex` | All local Rex sessions |
+| `connected` | This Mac and eligible configured Rex hosts, with a separate preview for each Mac in the list |
 | `app` | The current terminal app, identified by `TERM_PROGRAM` outside Rex, including iTerm2 and Ghostty |
 | `all` | All reachable managed terminals for this user on this Mac |
 
@@ -84,14 +92,17 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 ## Remote Rex sessions
 
-Install Agent Switch on both Macs. Set up profiles on each Mac that runs agents. A profile named `work` on one Mac can have a different login on the other. Verify each account with `/status`. Logins, transcripts, saved accounts and usage data stay on the host.
+Install Agent Switch 0.8 or later on each Mac. Run `rex hosts check` on the Mac you plan to switch from. Each remote Mac needs an open Rex pane and its own sign-in. Use `cs add work` or `cs add codex:work` to add a missing profile and `cs login default` to sign in to the default Claude profile.
 
-1. In Rex, connect to the other Mac and select a running terminal there. Both Macs see the same running chats when connected to that session.
-2. Press **⌘⇧A**. A temporary split shows the host name, original pane identifier, saved profiles and cached usage. Press **Return** without a selection to cancel.
-3. Select a profile. Choose the original pane, this session or all Rex sessions on that host. Each scope appears only when it adds eligible managed chats. Review the list and type **y** to confirm. The original pane must still be present beside the picker. Claude waits for idle and Codex waits for a clean `/exit`.
-4. Alternatively, choose **n** to start a new chat in the split, including when changing agents. This leaves the original chat running. The native clipboard handoff editor is local only.
+- **All Rex sessions** stays on the Mac hosting the chats.
+- **All connected Macs** checks the other hosts configured on the Mac running the picker. Choose this option from a local Rex pane or run `cs --switch work --scope connected --preview`. Check the machine names, pane IDs and any skips. To confirm in a shell, rerun without `--preview` and answer **y**. A switch needs at least one matching remote chat.
+- From a **remote pane**, **⌘⇧A** opens a temporary split on the host Mac. Its menu uses the host’s own profiles, sessions and configured hosts. Press Return without a selection to close it.
 
-Run `cs --status`, `cs --cancel` or `cs --usage` in a shell on the host Mac. If the shortcut reports a missing helper, install the current version on the host. The switcher never falls back to the viewer’s accounts.
+Only same-agent profiles with the same nickname and verified email participate. The switcher compares email hashes. The Rex connection carries profile names, host and pane identifiers, switch requests and status. Each Mac keeps its own credentials, chat history, and MCP connections. Review the listed chats before confirming. Offline hosts, missing profiles and login mismatches appear in the preview.
+
+Each Mac handles its own queue. A disconnect can leave some hosts switched and others pending. Check `cs --status` or run `cs --cancel` on the initiating Mac. Check the affected Mac directly if it cannot be reached. Cancellation stops pending work only. New panes and reconnecting hosts are never added to an approved switch.
+
+**Missing Claude pane?** A pane started outside `cs` has no launcher to restart it. In that pane, press **⌘⇧A**, choose a different Claude account and **This pane**, then follow the prompt to run `/exit` and `cs resume` in the same pane within 15 minutes. For new chats, start with `cs default` or `cs work`.
 
 ## Account usage
 
@@ -133,7 +144,7 @@ In a fresh interactive zsh shell, standard `claude` and bare `codex` launches us
 
 ## Troubleshooting
 
-- **No checkmark** is normal at a shell. For an already-running Codex CLI, detection matches an open state database to a registered profile. If the match is uncertain, check `/status` and relaunch with `cs`. The picker does not cover web chats, desktop apps or remote hosts.
+- **No checkmark** is normal at a shell. For an already-running Codex CLI, detection matches an open state database to a registered profile. If the match is uncertain, check `/status` and relaunch with `cs`. The picker supports terminal chats, including [configured Rex hosts](#remote-rex-sessions). Browser and desktop app chats are separate.
 - **Shortcut missing** — run `rex config check && rex config reload` and look for **Agent Accounts…** in the command palette. Check shortcut conflicts and reopen your shell.
 - **Hook exited with code 1** — the picker installs no agent hooks. Check the failing command in the agent's hook configuration. If it runs a separate skills manager, check that tool's log and repository access. Keep SSH host verification enabled.
 - **Claude cannot resume** — check the profile, working directory and signed-in account. Use `cs personal -r` to select a saved conversation manually. Detection depends on Claude's local session metadata.

@@ -6,7 +6,7 @@ local function process(id)
 end
 
 local function invoke(argv, input)
-  local result = assert(rex.exec(argv, {timeout = 15, stdin = input}))
+  local result = assert(rex.exec(argv, {timeout = argv[2] == "_group" and 180 or 15, stdin = input}))
   if not result.ok then error(result.stderr, 0) end
   return rex.json.decode(result.stdout)
 end
@@ -128,6 +128,9 @@ end
 
 local function summary(job)
   local items = {}
+  for i, note in ipairs(job.notes or {}) do
+    table.insert(items, {id = "note" .. i, title = note, symbol = "info.circle"})
+  end
   for i, row in ipairs(job.rows) do
     table.insert(items, {id = "row" .. i, title = row.place, subtitle = title(row.source), detail = row.status})
   end
@@ -141,6 +144,7 @@ local function progress(job)
     return
   end
   local pending = false
+  for _, peer in ipairs(job.peers or {}) do if peer.pending then pending = true end end
   for _, row in ipairs(job.rows) do
     if row.status == "waiting for idle" or row.status == "idle" or row.status == "after /exit" or row.status == "queued" then
       pending = true
@@ -156,7 +160,7 @@ local function progress(job)
   if action == "cancel" then return progress(invoke({cli, "_group", "cancel", job.token})) end
 end
 
-local scopes = {pane = "This pane", session = "This Rex session", rex = "All Rex sessions"}
+local scopes = {pane = "This pane", session = "This Rex session", rex = "All Rex sessions", connected = "All connected Macs"}
 local function chat_count(n)
   return n .. (n == 1 and " chat" or " chats")
 end
@@ -172,7 +176,7 @@ local function verify_chat(id, proc, state)
 end
 
 local icons = {
-  pane = "rectangle", session = "rectangle.split.2x1", rex = "square.stack",
+  pane = "rectangle", session = "rectangle.split.2x1", rex = "square.stack", connected = "desktopcomputer",
   split = "rectangle.split.2x1", handoff = "doc.on.clipboard", paste = "terminal", manual = "terminal",
 }
 local function choose_scope(id, proc, state, name)
@@ -214,10 +218,16 @@ local function choose_scope(id, proc, state, name)
         local text = agent .. " chats across all Rex sessions on this Mac."
         if all == session then text = "All eligible " .. agent .. " chats are in this session right now." end
         option("rex", scopes.rex, text, chat_count(all))
-      elseif same then
+      elseif same and not plans.connected then
         option("back", "Already active here", "No other managed " .. agent .. " chats can switch to this account.")
-      elseif current_agent then
+      elseif current_agent and not plans.connected then
         hint = "No other eligible " .. agent .. " chats"
+      end
+      if plans.connected then
+        option("connected", scopes.connected, "Review " .. agent .. " chats on this Mac and other Rex hosts.", "Preview")
+      end
+      if all <= pane and plans.rex.notes and #plans.rex.notes > 0 then
+        option("skipped", "Why are some chats missing?", plans.rex.notes[1])
       end
     else
       option("error", "Group counts unavailable", "Select for details. You can still use this pane.")
@@ -257,16 +267,29 @@ local function choose_scope(id, proc, state, name)
   if action == "back" then return "back" end
   if not action or action == "manual" then return end
   if action == "error" then error(plans, 0) end
-  if action == "session" or action == "rex" then
-    local plan = plans[action]
+  if action == "skipped" then
+    pick{title = "Skipped chats", items = summary({rows = {}, notes = plans.rex.notes})}
+    return "back"
+  end
+  if action == "session" or action == "rex" or action == "connected" then
+    local plan = action == "connected" and invoke({cli, "_group", "connected", id, name}) or plans[action]
     local review = summary(plan)
+    if #plan.rows == 0 or plan.available == false then
+      table.insert(review, 1, {id = "back", title = "No matching group", subtitle = "Back to accounts"})
+      pick{title = scopes[action], items = review}
+      return "back"
+    end
     table.insert(review, 1, {id = "no", title = "Cancel"})
     table.insert(review, 2, {id = "yes", title = "Switch " .. chat_count(#plan.rows), subtitle = note})
     local decision = pick{title = scopes[action] .. "  →  " .. title(name), items = review}
     if decision == "back" then return "back" end
     if decision ~= "yes" then return end
     verify(id, proc)
-    invoke({cli, "_group", action, id, name, plan.stamp})
+    local started = invoke({cli, "_group", action, id, name, plan.stamp})
+    if action == "connected" then
+      invoke({cli, "_remember", agent:lower(), action})
+      return progress(started)
+    end
   elseif action == "handoff" and changing_agent and native then
     verify_chat(id, proc, state)
     local draft = invoke({cli, "_draft"}, rex.json.encode({
@@ -334,12 +357,19 @@ end
 rex.action{
   name = "agent_accounts_host",
   title = "Agent Accounts on Host",
-  args = {op = "string"},
+  args = {op = "string", request = "string?"},
   run = function(ctx, args)
     if ctx.server or not ctx.session_id or not ctx.block_id then error("Choose a host terminal.", 0) end
     local pane = assert(rex.session.describe_block{block_id = ctx.block_id}).block
     local host = assert(rex.call("server.status")).host_id
     if not host or pane.host_id ~= host then error("Select a pane running on this host.", 0) end
+    if args.op == "group" then
+      local request = rex.json.decode(args.request)
+      if request.host ~= host then error("The Rex host changed. Preview again.", 0) end
+      local result = assert(rex.exec({cli, "_host"}, {timeout = 40, stdin = args.request}))
+      if not result.ok then error("Could not contact Agent Switch on this Mac.", 0) end
+      return {reply = result.stdout}
+    end
     local proc = assert(process(ctx.block_id), "Select a running terminal.")
     if args.op == "picker" then
       split(ctx.block_id, proc, "_remote", ctx.session_id, ctx.block_id, tostring(proc.pid))
@@ -373,7 +403,7 @@ local function show_accounts(ctx)
   end
   if state.pending then
     table.insert(items, {id = "@pending", title = "Switching to " .. title(state.pending.target),
-      subtitle = "Review or cancel pending switches", detail = chat_count(state.pending.count)})
+      subtitle = "Review or cancel pending switches", detail = state.pending.connected and "Connected Macs" or chat_count(state.pending.count)})
   end
   table.insert(items, {id = "+", title = "＋ Add account…"})
   table.insert(items, {id = "@refresh", title = "Refresh usage"})

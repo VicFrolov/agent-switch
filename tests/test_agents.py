@@ -98,6 +98,65 @@ class AgentTests(unittest.TestCase):
             time.sleep(.04)
         self.fail(f"{name} did not start, launcher exit {self.agent.poll()}")
 
+    def test_two_macs_preview_then_resume_each_local_chat(self):
+        remote = AgentTests()
+        remote.setUp()
+        self.addCleanup(remote.doCleanups)
+        router = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+args = sys.argv[4:]
+home = Path.home()
+if args[:1] == ["-S"]:
+    assert args[1] == "Mini"
+    home = Path(os.environ["PEER_HOME"])
+    args = args[2:]
+if args[0] == "hosts":
+    print(json.dumps({"hosts": [{"status": "reachable", "label": "Mini"}]}))
+elif args[0] == "api":
+    print(json.dumps({"host_id": home.name}))
+elif args[0] == "ls":
+    print("s")
+elif args[0] == "session":
+    pane = dict(block_id="test", creator_name="com.superlogical.terminal", host_id=home.name)
+    window = dict(window_id="w", layers=[dict(blocks=[pane])])
+    print(json.dumps(dict(session_id="s", windows=[window])))
+elif args[0] == "block":
+    print(json.dumps({"foreground":{"pid":int((home / "launcher").read_text())}}))
+elif args[0] == "do":
+    assert args[1:6] == ["agent_accounts_host", "-s", "s", "-b", "test"]
+    request = json.loads(args[args.index("--args")+1])["request"]
+    reply = subprocess.check_output([sys.executable, os.environ["TEST_CLI"], "_host"],
+        input=request, text=True, env=dict(os.environ, HOME=str(home), PATH=str(home/".local/bin")+":"+os.environ["PATH"]))
+    print(json.dumps(dict(reply=reply)))
+else:
+    sys.exit(1)
+"""
+        before = []
+        for host in (self, remote):
+            host.env.update(PEER_HOME=str(remote.home), TEST_CLI=str(CLI))
+            binary = host.home / ".local/bin"
+            (binary / "rex").write_text(router)
+            (binary / "rex").chmod(0o700)
+            (binary / "claude").write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
+            host.launch("default")
+            (host.home / "launcher").write_text(str(host.agent.pid))
+            before.append(host.wait_profile("default", 1)["id"])
+        def group(*args):
+            result = subprocess.run([sys.executable, CLI, "_group", *args], env=self.env, text=True,
+                                    capture_output=True, check=True, timeout=25)
+            return json.loads(result.stdout)
+        preview = group("connected", "test", "work")
+        self.assertTrue(preview["available"])
+        self.assertEqual(len(preview["rows"]), 2)
+        self.assertIn("Mini", preview["rows"][1]["place"])
+        self.assertFalse(any((h.home / ".local/state/claude-switch/switch.json").exists() for h in (self, remote)))
+        group("connected", "test", "work", preview["stamp"])
+        after = [host.wait_profile("work", 2)["id"] for host in (self, remote)]
+        self.assertEqual(before, after)
+        self.assertNotEqual(after[0], after[1])
+        self.assertEqual([r["status"] for r in group("status")["rows"]], ["switched", "switched"])
+
     def test_installed_launcher_attributes_usage_to_each_profile_after_resume(self):
         installed = self.home / ".local/bin/claude-switch"
         installed.symlink_to(CLI)

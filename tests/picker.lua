@@ -70,6 +70,7 @@ local stub = {
       local row = {place = "Test", source = "default", status = "waiting for idle", child = 9, chat = "chat"}
       data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
+      data.connected = state.connected
       if state.onlySession then data.rex.rows = data.session.rows end
       if state.onlyPane then
         data.session.rows = data.pane.rows
@@ -82,11 +83,15 @@ local stub = {
     elseif argv[2] == "_group" then
       if argv[3] == "cancel" then assert(argv[4] == "group-token") end
       if argv[3] ~= "status" and argv[3] ~= "cancel" then
-        assert((argv[3] == "session" or argv[3] == "pane") and argv[4] == here and argv[5] == "personal")
+        assert((argv[3] == "session" or argv[3] == "pane" or argv[3] == "connected") and argv[4] == here and argv[5] == "personal")
       end
       data = {stamp = "preview", token = "group-token", target = "personal", rows = {
         {place = "Test", source = "default", status = "waiting for idle"},
       }}
+      if argv[3] == "connected" then
+        data.notes = {"Offline Mac · Offline"}
+        data.available = not state.noPeers
+      end
       if argv[6] or argv[3] == "cancel" then command = argv end
     elseif argv[2] == "_nickname" then
       assert(argv[3] == "codex" and opts.stdin == "Team")
@@ -227,6 +232,17 @@ assert(split.layout.options.command[6] == "personal" and not command and not pas
 assert(scopes.claude == "session" and scopes.codex == "pane")
 open(claude, "personal")
 for _, row in ipairs(questions[2].items) do assert(row.id ~= "handoff") end
+claude.connected = true
+open(claude, "personal", "connected", "no")
+assert(not command and not split and questions[3].items[3].title:find("Offline"))
+claude.noPeers = true
+open(claude, "personal", "connected", "back")
+assert(not command and questions[3].items[1].id == "back")
+claude.noPeers = nil
+open(claude, "personal", "connected", "yes", "ok")
+assert(command[3] == "connected" and command[6] == "preview" and scopes.claude == "connected")
+claude.connected = nil
+scopes.claude = "session"
 claude.editorFailure = true
 local opened, message = pcall(open, claude, "codex:default", "handoff", "copied")
 assert(not opened and message:find("editor") and not split and not command and not paste)
@@ -278,3 +294,11 @@ assert(argv[6] == "_remote" and argv[7] == "session" and argv[8] == here and arg
 host_action(target, {op = "codex"})
 assert(split.layout.options.command[6] == "codex:default")
 assert(not pcall(host_action, target, {op = "other"}))
+
+stub.exec = function(argv, opts)
+  assert(argv[2] == "_host" and not argv[3])
+  assert(rex.json.decode(opts.stdin).op == "preview")
+  return {ok = true, stdout = "response"}
+end
+assert(host_action(target, {op = "group", request = '{"op":"preview","host":"host"}'}).reply == "response")
+assert(not pcall(host_action, target, {op = "group", request = '{"op":"preview","host":"other"}'}))
