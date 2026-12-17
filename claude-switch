@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -632,10 +632,12 @@ def needs_refresh(name):
 
 
 def usage(name):
+    from datetime import datetime
     data = read_json(cache_file(name))
     if not data or (not codex(name) and data.get("account") != hashlib.sha256(label(name).encode()).hexdigest()):
         return {}
     now = int(time.time())
+    today = datetime.fromtimestamp(now).date()
     parts, details, meters = [], [], []
     try:
         for mins, used, reset in data.get("windows", []):
@@ -644,9 +646,17 @@ def usage(name):
             period = {300: "5h", 1440: "24h", 10080: "7d"}.get(mins, f"{mins}m")
             amount = str(used).removesuffix(".0")
             parts.append(f"{period} {amount}%")
-            clock = time.strftime("%a %-I:%M %p", time.localtime(reset))
-            details.append(f"{period} resets " + clock)
-            meters.append({"window": period, "percent": used, "reset": clock})
+            local = datetime.fromtimestamp(reset)
+            days = (local.date() - today).days
+            if days == 0:
+                day = "Today"
+            elif days == 1:
+                day = "Tomorrow"
+            else:
+                day = local.strftime("%a, %b %-d")
+            when = f"{day} at {local:%-I:%M %p}"
+            details.append(f"{period} resets {when}")
+            meters.append({"window": period, "percent": used, "reset": when})
         if data.get("tokens") is not None:
             details.append(f'{data["tokens"]:,} lifetime tokens')
         if not parts and not details:

@@ -27,6 +27,8 @@ func finish(_ id: String = "") -> Never {
 }
 
 struct LimitBar: View {
+    static let resetWidth: CGFloat = 158
+    private let barWidth: CGFloat = 72
     let meter: Meter
     var color: Color {
         if meter.percent >= 95 { return .red }
@@ -35,16 +37,16 @@ struct LimitBar: View {
     }
     var body: some View {
         HStack(spacing: 9) {
-            Text(meter.window).frame(width: 32, alignment: .trailing)
+            Text(meter.window).frame(minWidth: 18, alignment: .trailing)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.18)).frame(width: 81)
-                Capsule().fill(color).frame(width: 0.81 * min(100, max(0, meter.percent)))
+                Capsule().fill(Color.secondary.opacity(0.18)).frame(width: barWidth)
+                Capsule().fill(color).frame(width: barWidth * min(100, max(0, meter.percent)) / 100)
             }.frame(height: 6)
             Text(meter.percent.formatted(.number.precision(.fractionLength(0...1))) + "%")
                 .fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
                 .frame(width: 46, alignment: .trailing)
             Text(meter.reset).foregroundStyle(.secondary).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.9).frame(width: 100, alignment: .trailing)
+                .lineLimit(1).minimumScaleFactor(0.9).frame(width: Self.resetWidth, alignment: .trailing)
         }.font(.system(size: 13))
     }
 }
@@ -98,7 +100,7 @@ struct Panel: View {
                     Text("ACCOUNT")
                     Spacer()
                     Text("LIMIT USED")
-                    Text("RESETS").frame(width: 105, alignment: .trailing)
+                    Text("RESETS").frame(width: LimitBar.resetWidth + 5, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundStyle(.secondary)
                 .padding(.horizontal, 23).padding(.bottom, 4)
@@ -190,7 +192,7 @@ struct Panel: View {
         }
         let fill = highlighted ? Color.accentColor.opacity(0.11) : (hover == item.id ? Color.secondary.opacity(0.09) : .clear)
         return Button { finish(item.id) } label: {
-            HStack(spacing: 11) {
+            HStack(spacing: 9) {
                 Image(systemName: icon).font(.system(size: 17, weight: .medium))
                     .foregroundStyle(tint).frame(width: 33, height: 33)
                     .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -206,6 +208,7 @@ struct Panel: View {
                         let age = reading?.age ?? item.age
                         Text(subtitle + (age.map { "  ·  " + $0 } ?? ""))
                             .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
+                            .allowsTightening(true).minimumScaleFactor(0.9)
                     }
                 }
                 Spacer(minLength: 2)
