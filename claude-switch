@@ -999,11 +999,12 @@ def interact(server, name, pid, master, saved):
                     if current and not current["idle"]:
                         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
                     choice = choose(name)
-                    if choice and (codex(name) or codex(choice) or choice == name):
-                        queued[:] = [] if choice == name else [choice]
-                        if queued:
-                            input(f"  Press Enter, then /exit to start {choice} here. No chat is copied. ")
-                    elif choice:
+                    if choice == name:
+                        queued[:] = []
+                    elif choice and (codex(name) or codex(choice)):
+                        if input(f"  Start a new {choice} chat here after /exit? No chat is copied [y/N] ").strip().lower() == "y":
+                            queued[:] = [choice]
+                    elif choice and input(f"  Switch this chat to {choice}? Unsent text is lost [y/N] ").strip().lower() == "y":
                         prepare(name, pid, current, choice)
                         target = (choice, current["id"])
         if not target and server in ready:

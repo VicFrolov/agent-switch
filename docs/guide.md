@@ -58,7 +58,7 @@ Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain 
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and pick the destination account. **Switch just this chat** (Claude) or **Switch just this pane** (Codex) affects the current pane only.
+Press **⌘⇧A** and pick the destination account. **Switch just this chat** (Claude) or **Switch just this pane** (Codex) affects the current pane only. Review the destination and confirm before the switch starts or is queued. The **Ctrl+backslash** picker also requires a **y** confirmation.
 
 **Review** shows which chats will switch. For example, if two chats are in this session and one more is in another session, you’ll see **Review 2 chats in this session** and **Review 3 chats on this Mac**. If both cover the same chats, you only see one choice.
 
@@ -142,7 +142,7 @@ In a fresh interactive zsh shell, standard `claude` and bare `codex` launches us
 
 ## Claude account prompts
 
-**The picker confirms which chats to switch.** Claude separately checks whether the destination account can receive each conversation, including the files Claude read. Agent Switch leaves that check enabled by default.
+**The picker confirms which chats to switch.** Claude separately checks whether the destination account can receive each conversation, including the files Claude read. Agent Switch leaves that check enabled by default. Keep Claude's prompt enabled when accounts have different data access rules; the picker confirmation does not replace that check.
 
 If Claude says the session belongs to another account, verify the destination before choosing **Copy … and continue**. At **Copy this session**, choose **Continue** to share the history or **Go Back** to stop. A copy can get a new session ID.
 

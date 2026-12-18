@@ -15,7 +15,7 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 | All local Rex sessions | **Review 3 chats on this Mac** |
 | [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile nickname and email on each Mac |
 
-Counts reflect eligible chats. **Review** opens a preview. Check the list, then confirm with **⌘Return**.
+Counts reflect eligible chats. Both a single-pane switch and **Review** open a confirmation screen. Check the destination and affected chats, then confirm with **⌘Return**.
 
 **Claude** resumes saved chats when idle. Save drafts first. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
 

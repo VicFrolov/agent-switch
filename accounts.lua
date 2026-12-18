@@ -308,6 +308,18 @@ local function choose_scope(id, proc, state, name, previous)
     end
     return
   elseif action == "pane" then
+    verify_chat(id, proc, state)
+    local label = is_claude_switch and "Switch this chat" or "Switch this pane"
+    if changing_agent then label = "Start " .. agent .. " here after /exit" end
+    local decision = pick{
+      title = (changing_agent and "Start " or "Switch to ") .. title(name), review = true,
+      hint = changing_agent and ("After /exit, a new " .. agent .. " chat starts here. The current conversation stays with " .. current_agent .. ".") or note,
+      items = {{id = "row1", title = "This pane", subtitle = "Currently " .. title(state.profile),
+                detail = is_claude_switch and "Resume this chat" or "New chat after /exit"}},
+      confirm = label,
+    }
+    if decision == "back" then return choose_scope(id, proc, state, name) end
+    if decision ~= "yes" then return end
     local current = verify_chat(id, proc, state)
     if is_claude_switch then
       if not current.idle and current.can_queue then

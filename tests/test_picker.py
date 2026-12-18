@@ -35,6 +35,34 @@ class PickerTests(unittest.TestCase):
             self.cli["remote"]([str(pid), "test-pane"])
         return json.loads(output.getvalue()).get("profile")
 
+    def test_terminal_switch_requires_confirmation_before_resume_or_queue(self):
+        cli = self.cli["interact"].__globals__
+        current = dict(id="chat", idle=True)
+        prepared = []
+
+        def select(_read, _write, _error):
+            return ([0], [], []) if not seen else ([7], [], [])
+
+        def read(fd, _size):
+            seen.append(fd)
+            return cli["KEY"] if fd == 0 else b""
+
+        for target, answer, expected in (
+            ("work", "n", None), ("work", "y", ("work", "chat")),
+            ("codex:default", "n", None), ("codex:default", "y", ("codex:default", None)),
+        ):
+            seen = []
+            prepared.clear()
+            with self.subTest(target=target, answer=answer), patch("builtins.input", return_value=answer), \
+                    patch.object(cli["select"], "select", side_effect=select), \
+                    patch.object(cli["os"], "read", side_effect=read), \
+                    patch.object(cli["os"], "kill"), \
+                    patch.dict(cli, menu=lambda *args: contextlib.nullcontext(), snapshot=lambda *args: current,
+                               choose=lambda *args: target, prepare=lambda *args: prepared.append(target),
+                               send=lambda *args: None):
+                self.assertEqual(cli["interact"](object(), "default", 12, 7, None), expected)
+            self.assertEqual(prepared, ["work"] if target == "work" and answer == "y" else [])
+
     def test_handoff_uses_only_this_claude_exchange_and_git_status(self):
         cwd = self.default.parent / "demo"
         cwd.mkdir()
