@@ -122,6 +122,20 @@ Readings older than five minutes refresh when you open the picker. **Refresh** (
 
 Usage snapshots stay in the private state directory. The meter saves no prompts, terminal output, transcripts or login tokens.
 
+### Claude token breakdown
+
+In the native **⌘⇧A** panel, click the chart beside a Claude account or highlight it and press **⌘U**. Pick the last **5h**, **24h** or **7d**. Click a session to see its agents, then an agent to see individual runs. Use the back arrow to undo a filter. Escape returns to accounts.
+
+- **Runs** shows task descriptions when available. Filter by a word like `review` to see the combined share of matching tasks. **Branches** groups by project folder and Git branch.
+- **Activity** estimates which tool a response called. **Test commands** counts responses invoking known test runners. **Test results** counts replies linked to those results. A reply launching another test counts once under commands. Custom scripts and work writing tests can appear under other activities.
+- **Models**, **Skills** and **MCP** use Claude’s recorded labels. Each view groups the same tokens. Hover over a row for input, output and cache counts.
+
+Percentages are shares of the selected local tokens. They include input, output and cache writes. Turn on **Include cache reads** to count reused context. These rolling windows and token shares can differ from provider reset windows, plan usage and billing.
+
+The report reads local Claude Code history on demand. It matches account IDs in session records and assigns a subagent to its parent only when ownership is clear. It skips copied responses and reports unknown ownership across profiles. Older history can be incomplete. No transcripts or commands are uploaded or saved by the report. Session titles, branch names and task descriptions may be private.
+
+For a terminal or a different Mac, run `cs --breakdown work 7d` on that Mac. Omit the nickname for the default Claude account and the period for 24 hours.
+
 ## Terminal commands
 
 ```sh

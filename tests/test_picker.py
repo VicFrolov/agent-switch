@@ -501,5 +501,119 @@ for line in sys.stdin:
         self.assertEqual(out.getvalue().count("☑"), 1)
 
 
+class BreakdownTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        home = Path(temporary.name)
+        self.root = home / ".claude/projects/demo"
+        self.root.mkdir(parents=True)
+        work = home / ".local/state/claude-switch/profiles/work"
+        work.mkdir(parents=True)
+        (work / "projects").symlink_to(self.root.parent)
+        for path, uid in ((home, "one"), (work, "two")):
+            (path / ".claude.json").write_text(json.dumps(dict(
+                oauthAccount=dict(accountUuid=uid, organizationUuid="team", emailAddress="private@example.org"))))
+        with patch.dict(os.environ, HOME=str(home)):
+            self.cli = runpy.run_path(str(Path(__file__).resolve().parents[1] / "claude-switch"))
+        self.sid = str(uuid.uuid4())
+        self.parent = self.root / (self.sid + ".jsonl")
+        self.child = self.root / self.sid / "subagents/agent-123.jsonl"
+        self.child.parent.mkdir(parents=True)
+        self.one = dict(type="session-owner", accountUuid="one", organizationUuid="team")
+        self.two = dict(self.one, accountUuid="two")
+
+    def write(self, path, *events):
+        path.write_text("".join(json.dumps({"sessionId": self.sid, **row}) + "\n" for row in events))
+
+    def response(self, key, hours=1, output=5, command=None, **extra):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600 * hours))
+        content = [dict(type="text", text="private answer")]
+        if command:
+            content.append(dict(type="tool_use", name="Bash", input={"command": command}))
+        usage = dict(input_tokens=7, output_tokens=output, cache_creation_input_tokens=3, cache_read_input_tokens=900)
+        message = dict(id=key, content=content, usage=usage, model="claude-test")
+        return dict(type="assistant", message=message, timestamp=stamp, gitBranch="feat/ui", cwd="/private/demo", **extra)
+
+    def test_shared_logs_split_owners_and_exclude_ambiguous_subagents(self):
+        self.write(self.parent, self.one, self.response("a"), self.two, self.response("b", output=20),
+                   dict(self.two, organizationUuid="elsewhere"), self.response("c"))
+        self.write(self.child, self.response("child"))
+        for name, expected in (("default", 5), ("work", 20)):
+            report = self.cli["breakdown"](name, "24h")
+            self.assertEqual([r["output"] for r in report["rows"]], [expected])
+            self.assertEqual(report["unassigned"], 1)
+
+    def test_one_response_per_message_with_tool_blocks_and_inherited_subagent(self):
+        self.write(self.parent, self.two, self.response("split", output=2),
+                   self.response("split", command="cd private && pnpm run test:unit"),
+                   self.response("copy", requestSessionId="other"), self.response("fork", forkedFrom="old"),
+                   self.response("foreign", sessionId="other"), dict(type="custom-title", customTitle="Demo chat"))
+        self.write(self.child, self.response("agent", attributionAgent="reviewer", agentId="123",
+                                            attributionSkill="review", attributionMcpServer="demo-server"))
+        self.child.with_suffix(".meta.json").write_text(json.dumps(dict(description="Review sidebar")))
+        with patch("subprocess.Popen", side_effect=AssertionError("No process should be launched")):
+            report = self.cli["breakdown"]("work", "5h")
+        self.assertFalse(report["incomplete"])
+        self.assertNotIn("private", json.dumps(report))
+        main, agent = report["rows"]
+        self.assertEqual([main[k] for k in ("requests", "input", "output", "written", "cached")], [1, 7, 5, 3, 900])
+        self.assertEqual(main["tags"]["Activity"], "Test commands")
+        self.assertEqual(main["tags"]["Branches"], "demo · feat/ui")
+        self.assertEqual(main["tags"]["Sessions"], agent["tags"]["Sessions"])
+        self.assertIn("Demo chat", agent["tags"]["Sessions"])
+        self.assertEqual(agent["tags"]["Agents"], "reviewer")
+        self.assertEqual(agent["tags"]["Runs"], "Review sidebar · 123")
+        self.assertEqual(agent["tags"]["Skills"], "review")
+        self.assertEqual(agent["tags"]["MCP"], "demo-server")
+        self.assertFalse(self.cli["breakdown"]("default", "5h")["rows"])
+
+    def test_test_results_follow_the_tool_id_and_attachment_chain_once(self):
+        call = self.response("run", command="pytest")
+        call["message"]["content"][-1]["id"] = "tool1"
+        result = dict(type="tool_result", tool_use_id="tool1", content="private failure")
+        self.write(self.parent, self.one, call, dict(type="user", uuid="a", message=dict(content=[result])),
+                   dict(type="attachment", parentUuid="a", uuid="b"),
+                   self.response("reply", parentUuid="b"), self.response("reply", parentUuid="later"),
+                   self.response("unrelated", parentUuid="elsewhere"))
+        report = self.cli["breakdown"]("default", "5h")
+        self.assertEqual({r["tags"]["Activity"]: r["requests"] for r in report["rows"]},
+                         {"Test commands": 1, "Test results": 1, "No tool call": 1})
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_time_windows_copies_and_missing_ownership(self):
+        self.write(self.parent, self.response("unknown"), self.one, self.response("new"),
+                   self.response("morning", 10), self.response("last", 48), self.response("old", 170),
+                   self.response("invalid", output=-1), self.response("future", -1))
+        self.write(self.child, self.response("new"))
+        with self.parent.open("a") as log:
+            log.write('{"type":"assistant","message":')
+        for period, expected in (("5h", 1), ("24h", 2), ("7d", 3)):
+            report = self.cli["breakdown"]("default", period)
+            self.assertEqual(report["unassigned"], 1)
+            self.assertTrue(report["incomplete"])
+            self.assertEqual(sum(r["requests"] for r in report["rows"]), expected)
+
+    def test_cli_excludes_reads_and_handles_missing_profiles(self):
+        self.write(self.parent, self.one, self.response("first"))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.cli["main"](["--breakdown", "5h"])
+        self.assertIn("15 tokens excluding cache reads · 900 cache reads", output.getvalue())
+        self.assertNotIn("private", output.getvalue())
+        for args in (("default", "1d"), ("codex:default", "5h"), ("../work", "7d")):
+            with self.assertRaises(self.cli["Problem"]):
+                self.cli["breakdown"](*args)
+        (self.root.parents[2] / ".claude.json").write_text("{}")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.cli["main"](["_breakdown", "default", "24h"])
+        self.assertIn("cs login default", json.loads(output.getvalue())["error"])
+
+    def test_activity_uses_executables_instead_of_matching_arbitrary_text(self):
+        for command in ("python3 -m pytest", "cd ios\nxcodebuild test", "uv run pytest", "moon run api:test", "go test ./..."):
+            self.assertEqual(self.cli["shell_activity"](command), "Test commands", command)
+        for command in ("echo 'pytest'", "git grep test", "cat test.py", "echo '", "printf 'pnpm test'"):
+            self.assertNotEqual(self.cli["shell_activity"](command), "Test commands", command)
+
+
 if __name__ == "__main__":
     unittest.main()

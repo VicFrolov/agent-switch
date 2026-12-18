@@ -58,6 +58,205 @@ struct Reading: Decodable {
     let age, details: String?
 }
 
+struct TokenRow: Decodable {
+    let tags: [String: String]
+    let requests, input, output, written, cached: Int
+
+    func tokens(_ includeReads: Bool) -> Int {
+        input + output + written + (includeReads ? cached : 0)
+    }
+}
+
+struct TokenReport: Decodable {
+    let rows: [TokenRow]?
+    let unassigned: Int?
+    let incomplete: Bool?
+    let error: String?
+
+    static func load(_ profile: String, _ period: String) -> TokenReport {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/claude-switch")
+        process.arguments = ["_breakdown", profile, period]
+        process.standardOutput = pipe
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return try JSONDecoder().decode(TokenReport.self, from: data)
+        } catch {
+            return TokenReport(rows: nil, unassigned: nil, incomplete: nil, error: "Unable to read local Claude usage.")
+        }
+    }
+}
+
+struct TokenBreakdown: View {
+    let account: Choice
+    @Environment(\.dismiss) private var dismiss
+    @State private var period = "24h"
+    @State private var report: TokenReport?
+    @State private var includeReads = false
+
+    var body: some View {
+        VStack(spacing: 15) {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.bar.fill").font(.title2).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Token breakdown").font(.system(size: 17, weight: .semibold))
+                    Text(account.title + "  ·  This Mac").foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Picker("Last", selection: $period) {
+                    ForEach(["5h", "24h", "7d"], id: \.self) { Text($0) }
+                }.pickerStyle(.segmented).fixedSize().disabled(report == nil)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Divider()
+            if let report {
+                if let error = report.error {
+                    Text(error).frame(maxHeight: .infinity)
+                } else if let rows = report.rows, !rows.isEmpty {
+                    TokenTable(rows: rows, includeReads: $includeReads)
+                } else {
+                    Text("No Claude responses matched this account in the last \(period).")
+                        .foregroundStyle(.secondary).frame(maxHeight: .infinity)
+                }
+                if let missing = report.unassigned, missing > 0 {
+                    Text("Skipped \(missing) responses with unclear ownership across profiles.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if report.incomplete == true {
+                    Text("Some local records could not be read.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView("Reading local Claude history…").frame(maxHeight: .infinity)
+            }
+        }.padding(20).frame(width: 636, height: 500)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task(id: period) {
+            report = nil
+            let profile = account.id, window = period
+            let result = await Task.detached { TokenReport.load(profile, window) }.value
+            if !Task.isCancelled { report = result }
+        }
+    }
+}
+
+struct TokenTable: View {
+    let rows: [TokenRow]
+    @Binding var includeReads: Bool
+    @State private var group = "Sessions"
+    @State private var search = ""
+    @State private var filters: [(group: String, label: String)] = []
+    let dimensions = ["Sessions", "Branches", "Agents", "Runs", "Activity", "Models", "Skills", "MCP"]
+
+    struct Bucket: Identifiable {
+        let id: String
+        let count: Int
+        let rows: [TokenRow]
+
+        var details: String {
+            let input = rows.reduce(0) { $0 + $1.input }
+            let output = rows.reduce(0) { $0 + $1.output }
+            let written = rows.reduce(0) { $0 + $1.written }
+            let cached = rows.reduce(0) { $0 + $1.cached }
+            return "\(id)\n\(input.formatted()) input · \(output.formatted()) output\n" +
+                   "\(written.formatted()) cache writes · \(cached.formatted()) cache reads"
+        }
+    }
+
+    var body: some View {
+        let available = dimensions.filter { key in !filters.contains { $0.group == key } }
+        let matches = rows.filter { row in filters.allSatisfy { row.tags[$0.group] == $0.label } }
+        let groups = Dictionary(grouping: matches) { $0.tags[group] ?? "Unknown" }
+        let buckets: [Bucket] = groups.map { key, values in
+            let count = values.reduce(0) { $0 + $1.tokens(includeReads) }
+            return Bucket(id: key, count: count, rows: values)
+        }.sorted { left, right in
+            if left.count == right.count { return left.id < right.id }
+            return left.count > right.count
+        }
+        let total = buckets.reduce(0) { $0 + $1.count }
+        let visible = search.isEmpty ? buckets : buckets.filter { $0.id.localizedCaseInsensitiveContains(search) }
+        let requests = matches.reduce(0) { $0 + $1.requests }
+        VStack(alignment: .leading, spacing: 11) {
+            if !filters.isEmpty {
+                HStack {
+                    Button { group = filters.removeLast().group } label: {
+                        Image(systemName: "chevron.left")
+                    }.help("Go back one level")
+                    let path = filters.map(\.label).joined(separator: "  ›  ")
+                    Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                    Spacer()
+                    Button("Clear filters") { filters = []; group = "Sessions" }.buttonStyle(.link)
+                }
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(total, format: .number).font(.system(size: 24, weight: .semibold)).monospacedDigit()
+                Text("tokens  ·  \(requests) responses").foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Include cache reads", isOn: $includeReads)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("\(matches.reduce(0) { $0 + $1.cached }.formatted()) cached tokens reused")
+            }
+            Picker("Group by", selection: $group) {
+                ForEach(available, id: \.self) { Text($0) }
+            }.labelsHidden().pickerStyle(.segmented)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Filter " + group.lowercased(), text: $search).textFieldStyle(.plain)
+                if !search.isEmpty {
+                    let tokens = visible.reduce(0) { $0 + $1.count }
+                    let share = Double(tokens) / Double(max(total, 1))
+                    Text("\(visible.count) of \(buckets.count)  ·  \(tokens.formatted()) tokens").foregroundStyle(.secondary)
+                    Text(share, format: .percent.precision(.fractionLength(0...1))).fontWeight(.medium)
+                    Button { search = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }.buttonStyle(.plain).help("Clear search")
+                }
+            }.padding(.horizontal, 8).frame(height: 28)
+             .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+             .onChange(of: group) { _, _ in search = "" }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { bucket in
+                        let share = Double(bucket.count) / Double(max(1, total))
+                        Button {
+                            let remaining = available.filter { $0 != group }
+                            guard let first = remaining.first else { return }
+                            filters.append((group, bucket.id))
+                            let next = ["Sessions": "Agents", "Agents": "Runs", "Runs": "Activity"][group] ?? "Sessions"
+                            group = remaining.contains(next) ? next : first
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(bucket.id).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 0)
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.secondary.opacity(0.14))
+                                    Capsule().fill(Color.teal).frame(width: 96 * share)
+                                }.frame(width: 96, height: 6)
+                                Text(share, format: .percent.precision(.fractionLength(0...1)))
+                                    .fontWeight(.medium).frame(width: 56, alignment: .trailing)
+                                Text(bucket.count, format: .number).foregroundStyle(.secondary)
+                                    .frame(width: 102, alignment: .trailing)
+                                if available.count > 1 {
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }
+                            }.monospacedDigit().padding(.vertical, 9).padding(.horizontal, 5).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(bucket.details)
+                        Divider()
+                    }
+                }.padding(.trailing, 7)
+            }.id(group).overlay { if visible.isEmpty { Text("No matches").foregroundStyle(.secondary) } }
+            Text("Shares of the selected local tokens. Plan limits are calculated separately.\n" +
+                 (group == "Activity" ? "Test commands launch known runners. Test results count replies linked to their output." :
+                  "Click a row to narrow the breakdown. Hover for input, output and cache details."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct Panel: View {
     let question: Question
     let choices: [Choice]
@@ -65,6 +264,7 @@ struct Panel: View {
     @State private var refreshing = false
     @State private var readings: [String: Reading] = [:]
     @State private var hover: String?
+    @State private var inspecting: Choice?
     var accounts: Bool { question.accounts == true }
     init(question: Question) {
         self.question = question
@@ -107,13 +307,26 @@ struct Panel: View {
                     Text("RESETS").frame(width: LimitBar.resetWidth + 5, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundStyle(.secondary)
-                .padding(.horizontal, 23).padding(.bottom, 4)
+                .padding(.leading, 23).padding(.trailing, 61).padding(.bottom, 4)
             }
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
-                            row(item, index).id(index)
+                            HStack(spacing: 0) {
+                                row(item, index)
+                                if accounts {
+                                    if item.provider == "claude" {
+                                        Button { inspecting = item } label: {
+                                            Image(systemName: "chart.bar.fill").foregroundStyle(Color.accentColor)
+                                                .frame(width: 38, height: 38).contentShape(Rectangle())
+                                        }.buttonStyle(.plain).help("Token breakdown for " + item.title + " (⌘U)")
+                                         .accessibilityLabel("Token breakdown for " + item.title)
+                                    } else {
+                                        Color.clear.frame(width: 38, height: 1)
+                                    }
+                                }
+                            }.id(index)
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 2)
                 }
@@ -128,14 +341,29 @@ struct Panel: View {
                     }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
                 }
                 Spacer()
+                if accounts && choices[selected].provider == "claude" {
+                    Button { inspecting = choices[selected] } label: {
+                        keyHint("⌘U", "Tokens")
+                    }.buttonStyle(.plain)
+                }
                 keyHint("↑ ↓", "Navigate")
                 keyHint("↩", accounts ? "See options" : "Choose")
                 keyHint("esc", "Close")
             }.padding(.vertical, 11).padding(.horizontal, 21)
-        }.frame(width: 656).background(Color(nsColor: .windowBackgroundColor))
+        }.frame(width: accounts ? 694 : 656).background(Color(nsColor: .windowBackgroundColor))
+        .sheet(item: $inspecting) { item in TokenBreakdown(account: item) }
         .onAppear {
             if question.refreshing == true { refresh(force: false) }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if inspecting != nil {
+                    if event.keyCode == 53 { inspecting = nil; return nil }
+                    return event
+                }
+                if accounts && event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "u"
+                    && choices[selected].provider == "claude" {
+                    inspecting = choices[selected]
+                    return nil
+                }
                 switch event.keyCode {
                 case 53: finish()
                 case 125: selected = (selected + 1) % choices.count

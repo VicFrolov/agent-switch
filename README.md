@@ -8,6 +8,8 @@ Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS termi
 
 Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts**. Check [usage and reset times](docs/guide.md#account-usage), then pick an account. ✓ marks the active one.
 
+**Where did my Claude tokens go?** Click the chart beside a Claude account or highlight it and press **⌘U**. [Explore sessions, agents and activity](docs/guide.md#claude-token-breakdown) on this Mac without switching.
+
 | Where | Example choices |
 | --- | --- |
 | Here | **Switch just this chat** for Claude or **Switch just this pane** for Codex |
@@ -39,6 +41,7 @@ cs list              # List profiles
 cs add work          # Sign in to Claude
 cs add codex:work    # Sign in to Codex
 cs --usage           # Refresh usage
+cs --breakdown work  # Explore local Claude tokens over the last 24 hours
 cs --status          # Check a group switch
 cs update            # Update this Mac
 ```
