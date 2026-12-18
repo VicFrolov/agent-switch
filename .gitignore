@@ -15,6 +15,7 @@
 !/install.sh
 !/tests/test_agents.py
 !/tests/test_install.py
+!/tests/test_host_error.py
 !/docs/
 !/docs/guide.md
 !/docs/agent-switch.gif
