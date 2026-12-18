@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.8.3"
+VERSION = "0.8.4"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -1324,6 +1324,8 @@ def connected_preview(target):
 
 
 def host_error(error):
+    if 'no action named "agent_accounts_host"' in str(error):
+        return "Agent Switch is not installed there. Run ./install.sh on that Mac."
     if isinstance(error, Problem) and not str(error).startswith("Could not reach"):
         return clean(str(error))
     return "Unreachable or incompatible. Check cs --version on both Macs."
