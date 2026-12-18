@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Local Claude Code and Codex profiles."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
 import hashlib
@@ -22,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.8.4"
+VERSION = "0.10.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -41,7 +43,9 @@ cs list                    List saved profiles
 cs update                  Install the latest main build on this Mac
 cs --switch NAME --scope S Preview and confirm a switch (add --preview to only list)
                            S = tab, session, rex, app or all on this Mac, or connected across Macs
+cs --check                 Compare sign-ins with saved Rex hosts
 cs --usage                 Refresh Claude and Codex plan usage
+cs --breakdown [NAME] [5h|24h|7d]  Show local Claude tokens (default profile, last 24h)
 cs --status                Show the latest group switch
 cs --cancel                Cancel pending changes from that switch
 cs resume                  Finish a handoff from a pre-existing Rex chat
@@ -50,7 +54,8 @@ cs codex:default           Start Codex with your regular Codex home
 cs add codex:NAME          Sign in to a separate Codex home
 cs codex:NAME resume       Choose a saved chat in that Codex home
 cs NAME --resume UUID      Resume that exact local conversation
-cs login NAME              Refresh a saved sign-in
+cs login                   Choose a Claude profile to sign in or add one
+cs login NAME              Refresh only NAME (use --email ADDRESS to prefill Claude)
 
 Use a local nickname like Personal or "Work Account" (saved as work-account).
 Enter your email in the Claude sign-in window.
@@ -63,6 +68,10 @@ Claude read. Claude may ask to copy the chat to a new ID. Some MCP connectors ne
 
 
 class Problem(Exception):
+    pass
+
+
+class SignedOut(Problem):
     pass
 
 
@@ -188,17 +197,27 @@ def names():
     return ["default"] + saved_profiles(PROFILES)
 
 
+def claude_email(name):
+    path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
+    account = read_json(path).get("oauthAccount")
+    email = account.get("emailAddress") if isinstance(account, dict) else None
+    return clean(email).strip() if isinstance(email, str) else ""
+
+
 def label(name):
     if codex(name):
         return "Codex · " + name.removeprefix("codex:")
-    path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
-    try:
-        email = json.loads(path.read_text()).get("oauthAccount", {}).get("emailAddress")
+    return claude_email(name) or "Sign in with cs login " + name
+
+
+def duplicate_logins():
+    by_email = {}
+    for name in names():
+        email = claude_email(name).casefold()
         if email:
-            return "".join(c for c in email if c.isprintable())
-    except (OSError, ValueError, AttributeError):
-        pass
-    return "Sign in with cs login " + name
+            by_email.setdefault(email, []).append(name)
+    return {name: ", ".join(n for n in group if n != name)
+            for group in by_email.values() if len(group) > 1 for name in group}
 
 
 def environment(name, *, link=True):
@@ -231,15 +250,48 @@ def check_login(name, *, link=True):
         state = json.loads(result.stdout)
     except (ValueError, subprocess.TimeoutExpired):
         raise Problem(f"Could not check {name}. Run cs login {name}.")
+    if state.get("loggedIn") is False:
+        raise SignedOut(f"Sign in first with cs login {name}.")
     if result.returncode or not state.get("loggedIn"):
-        raise Problem(f"Sign in first with cs login {name}.")
+        raise Problem(f"Could not check {name}. Run cs login {name}.")
     if state.get("authMethod") != "claude.ai":
         raise Problem("Claude is using a different auth method. Check API or provider settings.")
     return state
 
 
-def login(name, new):
+def login(name, new, options=(), *, replace=False):
     path = folder(name)
+    if not new and name not in names():
+        raise Problem(f"Unknown profile. Run cs add {name} first.")
+    existing = {claude_email(n).casefold(): n for n in names() if n != name}
+    existing.pop("", None)
+    old = "" if new else claude_email(name)
+    args = list(options)
+    requested = [arg.partition("=")[2] for arg in args if arg.startswith("--email=")]
+    for i, arg in enumerate(args):
+        if arg == "--email":
+            requested.append(args[i + 1] if i + 1 < len(args) else "")
+    if old.casefold() in existing:
+        old = ""
+        if not requested:
+            if not sys.stdin.isatty():
+                raise Problem(f"Duplicate login. Use cs login {name} --email ADDRESS with a different email.")
+            address = input(f"  Duplicate login. Email for {name} (Enter to cancel) › ").strip()
+            if not address:
+                raise Problem("Sign-in cancelled. No changes made.")
+            requested.append(address)
+            args.extend(["--email", address])
+    if len(requested) > 1 or (requested and "@" not in requested[0]):
+        raise Problem("Use --email with one email address.")
+    expected = requested[0].strip() if requested else old
+    duplicate = existing.get(expected.casefold())
+    if duplicate:
+        raise Problem(f"That email is already saved as {duplicate}. Pick another email for {name}.")
+    if old and not replace and expected.casefold() != old.casefold():
+        raise Problem(f"{name} belongs to {old}. Choose + to add an account, or run "
+                      f"cs login {name} --email ADDRESS to replace this sign-in explicitly.")
+    if not requested and old:
+        args.extend(["--email", old])
     if new:
         if name == "default":
             raise Problem("The default account is already registered.")
@@ -247,11 +299,46 @@ def login(name, new):
         print("Profiles share local project history, settings, skills and plugins.")
         print("Only add accounts you trust with this workspace.")
     print(f"Sign in to {name} in Claude's browser window.", flush=True)
-    if subprocess.call([CLAUDE, "auth", "login"], env=environment(name)):
+    if subprocess.call([CLAUDE, "auth", "login", *args], env=environment(name)):
         raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
-    check_login(name)
     cache_file(name).unlink(missing_ok=True)
-    print(f"Saved {name}  ·  {label(name)}")
+    status = check_login(name)
+    email = status.get("email")
+    if not isinstance(email, str) or "@" not in email:
+        raise Problem(f"Could not verify the email for {name}. Check claude auth status for this profile.")
+    email = clean(email).strip()
+    same = existing.get(email.casefold())
+    if same:
+        raise Problem(f"{name} now uses {email}, the same login as {same}. "
+                      f"Run cs login {name} --email ADDRESS with the intended work email.")
+    if expected and expected.casefold() != email.casefold():
+        raise Problem(f"Claude signed {name} into {email}. Expected {expected}. "
+                      f"Run cs login {name} --email {expected} to retry.")
+    print(f"Saved {name}  ·  {email}")
+
+
+def login_picker(options):
+    choices = names()
+    duplicates = duplicate_logins()
+    print("\n  Which Claude profile should sign in?\n")
+    for i, name in enumerate(choices, 1):
+        warning = f"  ·  Same login as {duplicates[name]}" if name in duplicates else ""
+        print(f"  {i}   {name}   {label(name)}{warning}")
+    print("  +   Add a separate login")
+    while True:
+        value = input("\n  Number, nickname, + or Enter to cancel › ").strip()
+        if not value:
+            return
+        if value == "+":
+            name = ask_nickname()
+            if name:
+                return login(name, True, options)
+            return
+        if value in choices:
+            return login(value, False, options)
+        if value.isdecimal() and 1 <= int(value) <= len(choices):
+            return login(choices[int(value) - 1], False, options)
+        print("  Choose a listed profile or + to add one.")
 
 
 def snapshot(name, pid):
@@ -380,6 +467,290 @@ def read_json(path):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+# Each assistant response can span several transcript lines with the same usage.
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+PERIODS = {"5h": 18000, "24h": 86400, "7d": 604800}
+
+
+def shell_activity(command):
+    # Classify the invoked program, never execute the command or inspect its output.
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    activity = "Shell"
+    try:
+        words = []
+        for token in (*lexer, ";"):
+            if token.strip(";&|\n"):
+                words.append(token)
+                continue
+            args, words = words, []
+            while args and ("=" in args[0] or args[0] in ("env", "time", "command")):
+                args.pop(0)
+            if not args:
+                continue
+            tool = os.path.basename(args[0])
+            if tool in ("pytest", "vitest", "jest", "mocha", "rspec", "tox", "ctest", "swift-test") or (
+                tool in ("go", "cargo", "swift", "bun", "deno", "make", "gradle", "gradlew",
+                         "mvn", "xcodebuild", "dotnet", "playwright", "node", "uv", "poetry", "npm", "npx",
+                         "pnpm", "yarn", "moon", "turbo", "nx") or tool.startswith("python")
+            ) and any(part in ("test", "--test", "pytest", "unittest", "vitest", "jest", "mocha", "e2e",
+                               "test-without-building") or part.endswith(":test") or part.startswith("test:")
+                      for part in args[1:]):
+                return "Test commands"
+            if tool == "git":
+                activity = "Git"
+            elif tool in ("cat", "ls", "sed", "rg", "grep", "find", "head", "tail", "wc"):
+                activity = "Search & read"
+    except ValueError:
+        pass
+    return activity
+
+
+def tool_activity(block):
+    tool = block.get("name")
+    if not isinstance(tool, str):
+        return "Other tools"
+    if tool == "Bash":
+        data = block.get("input")
+        command = data.get("command") if isinstance(data, dict) else None
+        return shell_activity(command) if isinstance(command, str) else "Shell"
+    if tool.startswith("mcp__"):
+        return "MCP calls"
+    if tool in ("Read", "Grep", "Glob", "WebSearch", "WebFetch", "ToolSearch"):
+        return "Search & read"
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        return "Edits"
+    if tool in ("Task", "Agent", "SendMessage"):
+        return "Agent coordination"
+    return "Other tools"
+
+
+def usage_logs(since):
+    # The profiles share projects. Pair each sidechain with its parent, even if the parent is idle.
+    sessions = {}
+    root = DEFAULT / "projects"
+    for path in root.rglob("*.jsonl"):
+        parts = path.relative_to(root).parts
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_mtime < since:
+                continue
+        except OSError:
+            continue
+        if len(parts) == 2:
+            sessions.setdefault(path, [])
+        elif len(parts) == 4 and parts[2] == "subagents":
+            parent = root / parts[0] / (parts[1] + ".jsonl")
+            sessions.setdefault(parent, []).append(path)
+    return sessions
+
+
+def usage_label(value):
+    return clean(value).strip() if isinstance(value, str) else ""
+
+
+def response_counts(row, message, since, now):
+    from datetime import datetime
+    usage = message.get("usage")
+    if not isinstance(usage, dict) or not isinstance(row.get("timestamp"), str):
+        return
+    try:
+        stamp = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None or not since <= stamp.timestamp() <= now:
+            return
+    except (ValueError, OverflowError, OSError):
+        return
+    counts = tuple(usage.get(k, 0) for k in TOKEN_FIELDS)
+    if any(counts) and all(type(v) is int and v >= 0 for v in counts):
+        return counts
+
+
+def usage_tags(row, message, meta, run):
+    project = Path(usage_label(row.get("cwd"))).name or "Unknown project"
+    branch = usage_label(row.get("gitBranch"))
+    agent = usage_label(row.get("attributionAgent")) or usage_label(meta.get("agentType"))
+    agent = agent or ("Subagent" if run else "Main chat")
+    description = usage_label(meta.get("description"))
+    return dict(Branches=" · ".join(filter(None, [project, branch])), Agents=agent,
+                Runs=f"{description or agent} · {run}" if run else agent,
+                Models=usage_label(message.get("model")) or "Unknown model",
+                Skills=usage_label(row.get("attributionSkill")) or "No skill tag",
+                MCP=usage_label(row.get("attributionMcpServer")) or "No MCP tag")
+
+
+class LocalUsage:
+    def __init__(self, account, period):
+        self.account = account
+        self.now = time.time()
+        self.since = self.now - PERIODS[period]
+        self.seen = set()
+        self.unassigned = 0
+        self.incomplete = False
+
+    def events(self, path, sid, test_calls):
+        results = set()
+        if path.is_symlink() or not path.is_file():
+            self.incomplete = True
+            return
+        with path.open("rb") as log:
+            for line in log:
+                if b'"assistant"' not in line and b'"session-owner"' not in line and b'"custom-title"' not in line:
+                    if not ((test_calls and b'"tool_result"' in line) or (results and b'"attachment"' in line)):
+                        continue
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    self.incomplete = True
+                    continue
+                if not isinstance(row, dict) or row.get("sessionId") != sid:
+                    continue
+                # Claude links a tool result to the next response through zero or more attachments.
+                parent = row.get("parentUuid")
+                follows_test = isinstance(parent, str) and parent in results
+                if row.get("type") == "user" and test_calls:
+                    message = row.get("message")
+                    blocks = message.get("content") if isinstance(message, dict) else None
+                    if isinstance(blocks, list) and any(
+                        isinstance(b, dict) and b.get("type") == "tool_result"
+                        and isinstance(b.get("tool_use_id"), str) and b["tool_use_id"] in test_calls for b in blocks
+                    ):
+                        follows_test = True
+                    else:
+                        continue
+                elif row.get("type") != "attachment":
+                    yield row, follows_test
+                    continue
+                if follows_test and isinstance(row.get("uuid"), str):
+                    results.add(row["uuid"])
+
+    def collect(self, path, sid, inherited, cells):
+        test_calls = set()
+        owners, responses = set(), {}
+        owner = inherited
+        title = ""
+        child = path.parent.name == "subagents"
+        metadata = path.with_suffix(".meta.json")
+        meta = read_json(metadata) if child and not metadata.is_symlink() and metadata.is_file() else {}
+        for row, follows_test in self.events(path, sid, test_calls):
+            kind = row.get("type")
+            if kind == "session-owner":
+                owner = (usage_label(row.get("accountUuid")), usage_label(row.get("organizationUuid")))
+                owners.add(owner)
+                continue
+            if kind == "custom-title":
+                title = usage_label(row.get("customTitle"))
+                continue
+            if (kind != "assistant" or row.get("isApiErrorMessage") or row.get("forkedFrom")
+                    or row.get("requestSessionId") not in (None, sid)):
+                continue
+            message = row.get("message")
+            if not isinstance(message, dict):
+                continue
+            key = message.get("id") or row.get("requestId")
+            if not isinstance(key, str) or not key or key in self.seen:
+                continue
+            counts = response_counts(row, message, self.since, self.now)
+            if not counts:
+                continue
+            if not owner or not owner[0]:
+                self.unassigned += 1
+                self.seen.add(key)
+                continue
+            if owner[0] != self.account["accountUuid"] or (owner[1] and owner[1] != self.account.get("organizationUuid")):
+                self.seen.add(key)
+                continue
+            if key not in responses:
+                run = usage_label(row.get("agentId")) or (usage_label(path.stem.removeprefix("agent-")) if child else "")
+                tags = usage_tags(row, message, meta, run)
+                responses[key] = (tags, counts, set())
+            tags, previous, activities = responses[key]
+            responses[key] = (tags, tuple(map(max, previous, counts)), activities)
+            if follows_test:
+                activities.add("Test results")
+            content = message.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        activity = tool_activity(block)
+                        activities.add(activity)
+                        if activity == "Test commands" and isinstance(block.get("id"), str):
+                            test_calls.add(block["id"])
+        self.seen.update(responses)
+        for tags, counts, activities in responses.values():
+            if "Test commands" in activities:
+                tags["Activity"] = "Test commands"
+            elif "Test results" in activities:
+                tags["Activity"] = "Test results"
+            elif len(activities) > 1:
+                tags["Activity"] = "Mixed tools"
+            else:
+                tags["Activity"] = next(iter(activities), "No tool call")
+            cell = cells.setdefault(tuple(tags.values()), dict(tags=tags, requests=0, input=0, output=0,
+                                                               written=0, cached=0))
+            cell["requests"] += 1
+            for field, count in zip(("input", "output", "written", "cached"), counts):
+                cell[field] += count
+        return title, next(iter(owners)) if len(owners) == 1 else None
+
+    def read(self):
+        rows = []
+        logs = usage_logs(self.since)
+        prefixes = Counter(parent.stem[:8] for parent in logs)
+        for parent, children in logs.items():
+            sid = parent.stem
+            cells = {}
+            title, owner = "", None
+            for path in [parent, *children]:
+                try:
+                    result = self.collect(path, sid, owner, cells)
+                except OSError:
+                    self.incomplete = True
+                    continue
+                # A subagent without its own marker can only inherit an unambiguous parent.
+                if path == parent:
+                    title, owner = result
+            if cells:
+                project = next(iter(cells.values()))["tags"]["Branches"].partition(" · ")[0]
+                key = usage_label(sid[:8] if prefixes[sid[:8]] == 1 else sid)
+                for cell in cells.values():
+                    cell["tags"]["Sessions"] = f"{title or project} · {key}"
+                rows.extend(cells.values())
+        return dict(rows=rows, unassigned=self.unassigned, incomplete=self.incomplete)
+
+
+def breakdown(name, period):
+    if name not in names() or period not in PERIODS:
+        raise Problem("Use cs --breakdown [Claude nickname] [5h|24h|7d]. See cs list for nicknames.")
+    config = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
+    account = read_json(config).get("oauthAccount")
+    if not isinstance(account, dict) or not account.get("accountUuid"):
+        raise Problem(f"No local Claude account ID. Run cs login {name} to sign in.")
+    return LocalUsage(account, period).read()
+
+
+def show_breakdown(name, period, report):
+    print(f"Claude · {name} · Last {period} on this Mac")
+    rows = report["rows"]
+    total = sum(row["input"] + row["output"] + row["written"] for row in rows)
+    print(f"{total:,} tokens excluding cache reads · {sum(row['cached'] for row in rows):,} cache reads")
+    print("Shares reflect local tokens. Plan limits use separate accounting. Activity labels are estimates.")
+    if report["unassigned"]:
+        print(f"Skipped {report['unassigned']:,} responses with unclear ownership across profiles.")
+    if report["incomplete"]:
+        print("Some local records could not be read.")
+    if not rows:
+        print("No matching Claude usage in this window.")
+        return
+    for group in ("Sessions", "Branches", "Agents", "Activity", "Models", "Skills", "MCP", "Runs"):
+        totals = {}
+        for row in rows:
+            tag = row["tags"][group]
+            totals[tag] = totals.get(tag, 0) + row["input"] + row["output"] + row["written"]
+        print(f"\n{group}")
+        for tag, tokens in sorted(totals.items(), key=lambda pair: -pair[1]):
+            print(f"  {tokens / max(total, 1):6.1%}  {tokens:>13,}  {tag}")
 
 
 def save_usage(name, windows, tokens=None):
@@ -611,7 +982,10 @@ def codex_usage(name, *, identity=False):
             send_rpc(method="initialized")
             if identity:
                 send_rpc(id=2, method="account/read", params={"refreshToken": False})
-                return (response(2).get("account") or {}).get("email")
+                account = response(2)
+                if "account" in account and account["account"] is None:
+                    raise SignedOut(f"Sign in first with cs login {name}.")
+                return (account.get("account") or {}).get("email")
             send_rpc(id=2, method="account/rateLimits/read")
             result = response(2)
             if not result:
@@ -802,19 +1176,24 @@ def handoff_draft(state):
     return {"text": "".join(c for c in note if c.isprintable() or c in "\n\t"), "hint": hint}
 
 
-def picker(args):
-    pid, block, process = args
-    state = inspect_pane(pid, block, [], process)
-    state.update(profiles=profiles(), scopes=last_scopes())
-    panel = HOME / ".config/claude-switch/AgentPanel"
-    state["native"] = panel.is_file() and os.access(panel, os.X_OK)
+def pending_group():
     latest = read_json(BATCH)
     remote_pending = sum(1 for peer in latest.get("peers", []) if peer.get("pending"))
     if remote_pending or (latest and any(r["status"] in PENDING + ("queued", "requested") for r in latest["rows"])):
         job = batch_status()
         count = sum(r["status"] in PENDING + ("queued", "requested") for r in job["rows"])
         if count or remote_pending:
-            state["pending"] = dict(count=count, target=job["target"], connected=bool(remote_pending))
+            return dict(count=count, target=job["target"], connected=bool(remote_pending))
+
+
+def picker(args):
+    pid, block, process = args
+    state = inspect_pane(pid, block, [], process)
+    state.update(profiles=profiles(), scopes=last_scopes())
+    panel = HOME / ".config/claude-switch/AgentPanel"
+    state["native"] = panel.is_file() and os.access(panel, os.X_OK)
+    if pending := pending_group():
+        state["pending"] = pending
     state["refreshing"] = any(needs_refresh(n) for n in names() + codex_names())
     if state["refreshing"] and not state["native"]:
         with contextlib.suppress(OSError):
@@ -837,7 +1216,12 @@ def scope_plans(anchor, session, target):
 
 
 def profiles():
-    return [{"name": n, "email": label(n), **usage(n)} for n in names() + codex_names()]
+    duplicates = duplicate_logins()
+    rows = [{"name": n, "email": label(n), **usage(n)} for n in names() + codex_names()]
+    for row in rows:
+        if row["name"] in duplicates:
+            row["duplicate"] = duplicates[row["name"]]
+    return rows
 
 
 def remote(args):
@@ -922,6 +1306,7 @@ def prepare(name, pid, current, target):
 
 def choose(active=None, *, hosted=False):
     items = names() + codex_names()
+    duplicates = duplicate_logins()
     print("\n  Agent accounts\n")
     for i, name in enumerate(items, 1):
         title = f"☑︎  {name}  ·  Active" if name == active else (f"☐  {name}" if active else name)
@@ -929,6 +1314,8 @@ def choose(active=None, *, hosted=False):
             detail = usage(name).get("usage", "")
         else:
             detail = "" if codex(name) else label(name)
+        if name in duplicates:
+            detail += f"  ·  Same login as {duplicates[name]}"
         print(f"  {i}   {title}   {detail}")
     print("\n  +   Add Claude account     Run cs add codex:NAME to add Codex")
     if active and not codex(active):
@@ -1234,6 +1621,8 @@ def profile_key(name):
     if name not in names() + codex_names():
         raise Problem("Profile missing. Add the same nickname on this Mac.")
     if codex(name):
+        if any(os.getenv(key) for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")):
+            raise Problem("Could not verify Codex with a provider override.")
         email = codex_usage(name, identity=True)
     else:
         email = check_login(name, link=False).get("email")
@@ -1242,11 +1631,203 @@ def profile_key(name):
     return hashlib.sha256(email.strip().casefold().encode()).hexdigest()
 
 
+def identities():
+    def check(name):
+        try:
+            return {"key": profile_key(name)}
+        except SignedOut:
+            return {"issue": "Signed out"}
+        except UNAVAILABLE:
+            return {"issue": "Couldn’t verify login"}
+
+    accounts = names() + codex_names()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(accounts, pool.map(check, accounts)))
+
+
+def compare_accounts(local, remote, label):
+    rows = []
+    for name in sorted(local.keys() | remote.keys()):
+        left, right = local.get(name), remote.get(name)
+        issues = []
+        for mac, table, item, other in (("This Mac", local, left, right), (label, remote, right, left)):
+            if not item:
+                key = (other or {}).get("key")
+                aliases = [n for n, entry in table.items()
+                           if key and entry.get("key") == key and codex(n) == codex(name)]
+                if aliases:
+                    issues.append(f"{mac} · Missing nickname · Same login as {', '.join(aliases)}")
+                else:
+                    issues.append(f"{mac} · Missing · cs add {name}")
+            elif not item.get("key"):
+                issues.append(f"{mac} · {item.get('issue', 'Unverified')} · cs login {name}")
+        if not issues and left["key"] != right["key"]:
+            issues.append("Different logins · Check both accounts before switching across Macs")
+        rows.append(dict(name=name, host=label, match=not issues,
+                         detail=" • ".join(issues) or "Same login on both Macs"))
+    return rows
+
+
+def compare_macs(route=None):
+    if route:
+        hosts = [dict(label=route["server"], host=route["host"])]
+    else:
+        listing = json.loads(rex("hosts", "--json"))
+        hosts = [dict(label=h["host"]["label"]) for h in listing.get("hosts", []) if h.get("host", {}).get("label")]
+    if not hosts:
+        return []
+    rows = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        local = pool.submit(identities)
+        for peer in hosts:
+            label = peer["label"]
+            try:
+                if route:
+                    accounts = panel_call(route, {"op": "inventory"})
+                else:
+                    peer["host"] = json.loads(rex("-S", label, "api", "call", "server.status"))["host_id"]
+                    accounts = peer_request(peer, "inventory")
+                rows.extend(compare_accounts(local.result(), accounts["accounts"], label))
+            except UNAVAILABLE as error:
+                rows.append(dict(host=label, name="", match=False, detail=host_error(error)))
+    return rows
+
+
+def panel_call(route, request):
+    args = dict(op="panel", request=json.dumps(dict(request, host=route["host"])))
+    result = json.loads(rex("-S", route["server"], "do", "agent_accounts_host",
+                            "-s", route["session"], "-b", route["block"],
+                            "--args", json.dumps(args), "--json", timeout=110))
+    data = json.loads(result["reply"])
+    if data.get("error"):
+        raise Problem(data["error"])
+    return data
+
+
+def panel_rows(plan):
+    return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"])
+            for row in plan["rows"]]
+
+
+def panel_request(request, session, block):
+    if request["host"] != json.loads(rex("api", "call", "server.status"))["host_id"]:
+        raise Problem("The Rex host changed. Open the picker again.")
+    op = request["op"]
+    if op == "inventory":
+        return {"accounts": identities()}
+    if op == "meters":
+        refresh_usage(force=request.get("force") is True)
+        return {"profiles": panel_profiles()}
+    if not any(block in blocks for _, _, blocks in windows(session)):
+        raise Problem("The pane moved. Open the picker again.")
+    proc = json.loads(rex("block", "call", "-s", session, "-b", block, "process"))["foreground"]
+    pid = str(proc["pid"])
+    state = inspect_pane(pid, block, [], proc.get("name", ""))
+    anchor = [session, block, pid, proc.get("cwd"), *(state.get(k) for k in ("pid", "id", "profile", "queued"))]
+    stamp = hashlib.sha256(json.dumps(anchor).encode()).hexdigest()
+    if op == "open":
+        result = dict(anchor=stamp, scopes=last_scopes(), profiles=panel_profiles(),
+                      refreshing=any(needs_refresh(n) for n in names() + codex_names()))
+        if state.get("profile"):
+            result["profile"] = state["profile"]
+        if pending := pending_group():
+            result["pending"] = pending
+        return result
+    if request.get("anchor") != stamp:
+        raise Problem("The selected chat changed. Open the picker again.")
+    if op in ("status", "cancel"):
+        if op == "cancel" and not request.get("token"):
+            raise Problem("Choose a pending switch first.")
+        job = group_status(op == "cancel", request.get("token"))
+        return dict(rows=panel_rows(job), target=job.get("target"), token=job.get("token"))
+    if op == "add":
+        if request.get("agent") not in ("codex", "claude"):
+            raise Problem("Choose Claude or Codex.")
+        return {"launch": ["add", new_nickname(request["nickname"], request["agent"])], "launcher": pid}
+    target = request["target"]
+    if target not in names() + codex_names():
+        raise Problem("Choose a saved account on this Mac.")
+    if op == "login":
+        return {"launch": ["login", target], "launcher": pid}
+    try:
+        key = profile_key(target)
+    except UNAVAILABLE as error:
+        if op == "options":
+            return {"issue": "Signed out" if isinstance(error, SignedOut) else "Couldn’t verify this login"}
+        raise
+    if op == "options":
+        plans = scope_plans(block, session, target)
+        scopes = {}
+        for scope in ("pane", "session", "rex"):
+            plan = plans[scope]
+            scopes[scope] = dict(rows=panel_rows(plan), stamp=plan["stamp"])
+        return dict(key=key, plans=scopes, notes=plans["rex"]["notes"])
+    if request.get("key") != key:
+        raise Problem("The destination login changed. Open the picker again.")
+    if op == "verify":
+        return {"verified": True}
+    if op == "split":
+        return {"launch": [target], "launcher": pid}
+    if op != "switch" or request["scope"] not in ("pane", "session", "rex"):
+        raise Problem("Unknown account action.")
+    scope = request["scope"]
+    plan = preview(scope, block, target)
+    if foreground(session, block) != int(pid):
+        raise Problem("The original pane changed. Open the picker again.")
+    plan["expected_key"] = key
+    job = start_batch(plan, request["stamp"])
+    remember_scope("codex" if codex(target) else "claude", scope)
+    return dict(rows=panel_rows(job))
+
+
+def panel_profiles():
+    # Keep email addresses, session metadata and credentials on the host.
+    return [dict(name=name, **usage(name)) for name in names() + codex_names()]
+
+
+def viewer(data):
+    route, request = data["route"], data["request"]
+    if request["op"] == "open":
+        panel = HOME / ".config/claude-switch/AgentPanel"
+        if not panel.is_file() or not os.access(panel, os.X_OK):
+            return {"legacy": True}
+        route["host"] = json.loads(rex("-S", route["server"], "api", "call", "server.status"))["host_id"]
+        try:
+            return dict(panel_call(route, request), host=route["host"])
+        except Problem as error:
+            if "Unknown account action." in str(error):
+                return {"legacy": True}
+            raise
+    if request["op"] == "connected":
+        verified = panel_call(route, dict(request, op="verify"))
+        target = request["target"]
+        if not verified.get("verified") or profile_key(target) != request["key"]:
+            raise Problem("The accounts changed. Check both logins and reopen the picker.")
+        plan = connected_preview(target)
+        if plan["key"] != request["key"] or not any(p["host"] == route["host"] for p in plan["peers"]):
+            if request.get("stamp"):
+                raise Problem("The selected host changed. Preview the group again.")
+            return dict(rows=[], notes=plan["notes"] + ["No matching chats on the selected host."])
+        if request.get("stamp"):
+            job = start_batch(plan, request["stamp"])
+            remember_scope("codex" if codex(target) else "claude", "connected")
+            return group_status(token=job["token"])
+        return dict(rows=plan["rows"], stamp=plan["stamp"], notes=plan["notes"])
+    result = panel_call(route, request)
+    if request["op"] == "options" and "key" in result:
+        result["matched"] = False
+        with contextlib.suppress(*UNAVAILABLE):
+            result["matched"] = result["key"] == profile_key(request["target"])
+    return result
+
+
 def host_request(request):
     # Only a host's own launcher can inspect or change its managed Rex chats.
     op = request["op"]
     if request["host"] != json.loads(rex("api", "call", "server.status"))["host_id"]:
         raise Problem("Different Rex host. Preview again.")
+    if op == "inventory":
+        return {"accounts": identities()}
     if op in ("status", "cancel"):
         if not request.get("token"):
             raise Problem("Missing switch ID.")
@@ -1259,13 +1840,12 @@ def host_request(request):
             raise Problem("Different login for this profile. Check /status.")
         plan = preview("rex", None, name)
         if op == "start":
+            plan["expected_key"] = request["key"]
             plan = start_batch(plan, request["stamp"])
     else:
         raise Problem("Unknown host operation.")
     # Session titles, chat IDs, paths and process IDs stay on the originating Mac.
-    rows = [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"])
-            for row in plan["rows"]]
-    return dict(rows=rows, stamp=plan["stamp"], token=plan.get("token"), notes=plan.get("notes", []))
+    return dict(rows=panel_rows(plan), stamp=plan["stamp"], token=plan.get("token"), notes=plan.get("notes", []))
 
 
 def peer_request(peer, op, **params):
@@ -1364,7 +1944,7 @@ def verify_location(row):
             raise Problem("Pane changed.")
 
 
-def advance(row, target, cancel=False):
+def advance(row, target, cancel=False, expected_key=None):
     launcher, channel = row["launcher"], row["channel"]
     try:
         state = contact(launcher, channel, [], timeout=1)
@@ -1388,6 +1968,9 @@ def advance(row, target, cancel=False):
         return "requested" if time.time() < row["check_until"] else "unconfirmed · check pane"
     if state.get("queued"):
         return "skipped · another switch queued"
+    if expected_key and (codex(target) or (state.get("idle") and row["status"] == "idle")):
+        if profile_key(target) != expected_key:
+            return "skipped · destination login changed"
     if codex(target):
         verify_location(row)
         contact(launcher, channel, ["next", str(row["child"]), target])
@@ -1425,7 +2008,7 @@ def has_pending(job):
 
 def update_row(job, row, cancel=False):
     try:
-        row["status"] = advance(row, job["target"], cancel)
+        row["status"] = advance(row, job["target"], cancel, job.get("expected_key"))
     except Problem as error:
         row["status"] = "skipped · " + clean(str(error))
     except UNAVAILABLE:
@@ -1481,7 +2064,7 @@ def start_batch(plan, stamp):
     peers = plan.get("peers", [])
     if peers:
         key = plan["key"]
-        plan = dict(plan["local"], scope="connected", peers=peers, notes=plan["notes"])
+        plan = dict(plan["local"], scope="connected", peers=peers, notes=plan["notes"], expected_key=key)
     with batch_lock() as old:
         if old and any(p.get("pending") for p in old.get("peers", [])) and time.time() < old["until"]:
             raise Problem("Check cs --status or cs --cancel for the previous connected switch first.")
@@ -1654,7 +2237,9 @@ def main(args):
     if implicit:
         args = args[1:]
         keep = parse(args)
-        if keep is None or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
+        sign_in = (args[:2] == ["auth", "login"] and not {"-h", "--help", "--console"}.intersection(args[2:])
+                   and (len(names()) > 1 or claude_email("default")))
+        if (keep is None and not sign_in) or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
             os.getenv(key) for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "ORCA_PANE_KEY",
                                       *PROVIDER_ENV)
         ):
@@ -1663,6 +2248,8 @@ def main(args):
     PROFILES.mkdir(mode=0o700, exist_ok=True)
     CODEX_PROFILES.mkdir(mode=0o700, exist_ok=True)
     if implicit:
+        if sign_in:
+            return login_picker(args[2:])
         return run("default", args, keep)
     if not args:
         choice = choose()
@@ -1671,8 +2258,30 @@ def main(args):
     elif args == ["resume"]:
         return handoff()
     elif args == ["list"]:
+        duplicates = duplicate_logins()
         for name in names() + codex_names():
-            print(name if codex(name) else f"{name}   {label(name)}")
+            warning = f"  ·  Same login as {duplicates[name]}" if name in duplicates else ""
+            print(name if codex(name) else f"{name}   {label(name)}{warning}")
+    elif args == ["--check"]:
+        rows = compare_macs()
+        if not rows:
+            print("No other Rex hosts configured. You can switch accounts here.")
+        for row in rows:
+            name = row["name"]
+            account = "Codex · " + name[6:] if codex(name) else "Claude · " + name
+            print(" · ".join([row["host"], *([account] if name else []), row["detail"]]))
+    elif args == ["_compare"]:
+        print(json.dumps(compare_macs(json.load(sys.stdin))))
+    elif args == ["_view"]:
+        try:
+            print(json.dumps(viewer(json.load(sys.stdin))))
+        except UNAVAILABLE as error:
+            print(json.dumps({"error": host_error(error)}))
+    elif args[:1] == ["_panel"] and len(args) == 3:
+        try:
+            print(json.dumps(panel_request(json.load(sys.stdin), *args[1:])))
+        except UNAVAILABLE as error:
+            print(json.dumps({"error": host_error(error)}))
     elif args == ["_host"]:
         try:
             print(json.dumps(host_request(json.load(sys.stdin))))
@@ -1697,6 +2306,24 @@ def main(args):
     elif args[0] == "_meter" and len(args) in (2, 3):
         if args[1] in names():
             claude_meter(args[1], args[2:] == ["pipe"])
+    elif args[0] in ("--breakdown", "_breakdown"):
+        if len(args) > 3:
+            raise Problem("Use cs --breakdown [Claude nickname] [5h|24h|7d].")
+        name = args[1] if len(args) > 1 else "default"
+        period = args[2] if len(args) > 2 else "24h"
+        if len(args) == 2 and name in PERIODS:
+            name, period = "default", name
+        try:
+            report = breakdown(name, period)
+        except Problem as error:
+            if args[0] == "--breakdown":
+                raise
+            print(json.dumps(dict(error=str(error))))
+            return
+        if args[0] == "_breakdown":
+            print(json.dumps(report))
+        else:
+            show_breakdown(name, period, report)
     elif args in (["_refresh"], ["--usage"], ["_meters"], ["_meters", "force"]):
         refresh_usage(force=args in (["--usage"], ["_meters", "force"]))
         if args[0] == "_meters":
@@ -1727,8 +2354,10 @@ def main(args):
         name = new_nickname(args[1]) if len(args) == 2 else ask_nickname()
         if name:
             login(name, True)
-    elif args[0] == "login" and len(args) == 2:
-        login(nickname(args[1]), False)
+    elif args == ["login"]:
+        login_picker([])
+    elif args[0] == "login" and (len(args) == 2 or (len(args) == 4 and args[2] == "--email")):
+        login(nickname(args[1]), False, args[2:], replace=len(args) == 4)
     elif args[0] in ("add", "login"):
         print(HELP)
     else:

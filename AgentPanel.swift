@@ -20,6 +20,7 @@ struct Question: Decodable {
     let items: [Choice]
     let accounts, refreshing, review: Bool?
     let confirm: String?
+    let route: [String: String]?
 }
 
 func finish(_ id: String = "") -> Never {
@@ -58,6 +59,278 @@ struct Reading: Decodable {
     let age, details: String?
 }
 
+struct TokenRow: Decodable {
+    let tags: [String: String]
+    let requests, input, output, written, cached: Int
+
+    func tokens(_ includeReads: Bool) -> Int {
+        input + output + written + (includeReads ? cached : 0)
+    }
+}
+
+struct TokenReport: Decodable {
+    let rows: [TokenRow]?
+    let unassigned: Int?
+    let incomplete: Bool?
+    let error: String?
+
+    static func load(_ profile: String, _ period: String) -> TokenReport {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/claude-switch")
+        process.arguments = ["_breakdown", profile, period]
+        process.standardOutput = pipe
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return try JSONDecoder().decode(TokenReport.self, from: data)
+        } catch {
+            return TokenReport(rows: nil, unassigned: nil, incomplete: nil, error: "Unable to read local Claude usage.")
+        }
+    }
+}
+
+struct TokenBreakdown: View {
+    let account: Choice
+    @Environment(\.dismiss) private var dismiss
+    @State private var period = "24h"
+    @State private var report: TokenReport?
+    @State private var includeReads = false
+
+    var body: some View {
+        VStack(spacing: 15) {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.bar.fill").font(.title2).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Token breakdown").font(.system(size: 17, weight: .semibold))
+                    Text(account.title + "  ·  This Mac").foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Picker("Last", selection: $period) {
+                    ForEach(["5h", "24h", "7d"], id: \.self) { Text($0) }
+                }.pickerStyle(.segmented).fixedSize().disabled(report == nil)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Divider()
+            if let report {
+                if let error = report.error {
+                    Text(error).frame(maxHeight: .infinity)
+                } else if let rows = report.rows, !rows.isEmpty {
+                    TokenTable(rows: rows, includeReads: $includeReads)
+                } else {
+                    Text("No Claude responses matched this account in the last \(period).")
+                        .foregroundStyle(.secondary).frame(maxHeight: .infinity)
+                }
+                if let missing = report.unassigned, missing > 0 {
+                    Text("Skipped \(missing) responses with unclear ownership across profiles.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if report.incomplete == true {
+                    Text("Some local records could not be read.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView("Reading local Claude history…").frame(maxHeight: .infinity)
+            }
+        }.padding(20).frame(width: 636, height: 500)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task(id: period) {
+            report = nil
+            let profile = account.id, window = period
+            let result = await Task.detached { TokenReport.load(profile, window) }.value
+            if !Task.isCancelled { report = result }
+        }
+    }
+}
+
+struct TokenTable: View {
+    let rows: [TokenRow]
+    @Binding var includeReads: Bool
+    @State private var group = "Sessions"
+    @State private var search = ""
+    @State private var filters: [(group: String, label: String)] = []
+    let dimensions = ["Sessions", "Branches", "Agents", "Runs", "Activity", "Models", "Skills", "MCP"]
+
+    struct Bucket: Identifiable {
+        let id: String
+        let count: Int
+        let rows: [TokenRow]
+
+        var details: String {
+            let input = rows.reduce(0) { $0 + $1.input }
+            let output = rows.reduce(0) { $0 + $1.output }
+            let written = rows.reduce(0) { $0 + $1.written }
+            let cached = rows.reduce(0) { $0 + $1.cached }
+            return "\(id)\n\(input.formatted()) input · \(output.formatted()) output\n" +
+                   "\(written.formatted()) cache writes · \(cached.formatted()) cache reads"
+        }
+    }
+
+    var body: some View {
+        let available = dimensions.filter { key in !filters.contains { $0.group == key } }
+        let matches = rows.filter { row in filters.allSatisfy { row.tags[$0.group] == $0.label } }
+        let groups = Dictionary(grouping: matches) { $0.tags[group] ?? "Unknown" }
+        let buckets: [Bucket] = groups.map { key, values in
+            let count = values.reduce(0) { $0 + $1.tokens(includeReads) }
+            return Bucket(id: key, count: count, rows: values)
+        }.sorted { left, right in
+            if left.count == right.count { return left.id < right.id }
+            return left.count > right.count
+        }
+        let total = buckets.reduce(0) { $0 + $1.count }
+        let visible = search.isEmpty ? buckets : buckets.filter { $0.id.localizedCaseInsensitiveContains(search) }
+        let requests = matches.reduce(0) { $0 + $1.requests }
+        VStack(alignment: .leading, spacing: 11) {
+            if !filters.isEmpty {
+                HStack {
+                    Button { group = filters.removeLast().group } label: {
+                        Image(systemName: "chevron.left")
+                    }.help("Go back one level")
+                    let path = filters.map(\.label).joined(separator: "  ›  ")
+                    Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                    Spacer()
+                    Button("Clear filters") { filters = []; group = "Sessions" }.buttonStyle(.link)
+                }
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(total, format: .number).font(.system(size: 24, weight: .semibold)).monospacedDigit()
+                Text("tokens  ·  \(requests) responses").foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Include cache reads", isOn: $includeReads)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("\(matches.reduce(0) { $0 + $1.cached }.formatted()) cached tokens reused")
+            }
+            Picker("Group by", selection: $group) {
+                ForEach(available, id: \.self) { Text($0) }
+            }.labelsHidden().pickerStyle(.segmented)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Filter " + group.lowercased(), text: $search).textFieldStyle(.plain)
+                if !search.isEmpty {
+                    let tokens = visible.reduce(0) { $0 + $1.count }
+                    let share = Double(tokens) / Double(max(total, 1))
+                    Text("\(visible.count) of \(buckets.count)  ·  \(tokens.formatted()) tokens").foregroundStyle(.secondary)
+                    Text(share, format: .percent.precision(.fractionLength(0...1))).fontWeight(.medium)
+                    Button { search = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }.buttonStyle(.plain).help("Clear search")
+                }
+            }.padding(.horizontal, 8).frame(height: 28)
+             .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+             .onChange(of: group) { _, _ in search = "" }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { bucket in
+                        let share = Double(bucket.count) / Double(max(1, total))
+                        Button {
+                            let remaining = available.filter { $0 != group }
+                            guard let first = remaining.first else { return }
+                            filters.append((group, bucket.id))
+                            let next = ["Sessions": "Agents", "Agents": "Runs", "Runs": "Activity"][group] ?? "Sessions"
+                            group = remaining.contains(next) ? next : first
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(bucket.id).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 0)
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.secondary.opacity(0.14))
+                                    Capsule().fill(Color.teal).frame(width: 96 * share)
+                                }.frame(width: 96, height: 6)
+                                Text(share, format: .percent.precision(.fractionLength(0...1)))
+                                    .fontWeight(.medium).frame(width: 56, alignment: .trailing)
+                                Text(bucket.count, format: .number).foregroundStyle(.secondary)
+                                    .frame(width: 102, alignment: .trailing)
+                                if available.count > 1 {
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }
+                            }.monospacedDigit().padding(.vertical, 9).padding(.horizontal, 5).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(bucket.details)
+                        Divider()
+                    }
+                }.padding(.trailing, 7)
+            }.id(group).overlay { if visible.isEmpty { Text("No matches").foregroundStyle(.secondary) } }
+            Text("Shares of the selected local tokens. Plan limits are calculated separately.\n" +
+                 (group == "Activity" ? "Test commands launch known runners. Test results count replies linked to their output." :
+                  "Click a row to narrow the breakdown. Hover for input, output and cache details."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct AccountMatch: Decodable {
+    let host, name, detail: String
+    let match: Bool
+
+    var title: String {
+        if name.isEmpty { return host }
+        let account = name.hasPrefix("codex:") ? "Codex · " + String(name.dropFirst(6)) : "Claude · " + name
+        return account + "  ·  " + host
+    }
+}
+
+struct MacAccounts: View {
+    let rows: [AccountMatch]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Accounts across Macs", systemImage: "desktopcomputer").font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Text("Each Mac works independently. Switching across Macs requires the same agent, nickname and signed-in email.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if rows.isEmpty {
+                Text("No other Rex hosts configured. You can use all accounts on this Mac.")
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(rows.indices, id: \.self) { i in
+                            let row = rows[i]
+                            HStack(alignment: .top) {
+                                Image(systemName: row.match ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(row.match ? Color.teal : Color.orange)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(row.title).fontWeight(.medium)
+                                    Text(row.detail).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                }.frame(height: min(300, CGFloat(rows.count) * 66))
+            }
+        }.frame(width: 475).padding(22)
+    }
+}
+
+func panelRequest<T: Decodable>(_ arguments: [String], _ input: Any) -> T? {
+    let process = Process()
+    let pipe = Pipe()
+    let payload = Pipe()
+    process.executableURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/claude-switch")
+    process.arguments = arguments
+    process.standardOutput = pipe
+    process.standardInput = payload
+    process.standardError = FileHandle.nullDevice
+    do {
+        let encoded = try JSONSerialization.data(withJSONObject: input)
+        try process.run()
+        try payload.fileHandleForWriting.write(contentsOf: encoded)
+        try payload.fileHandleForWriting.close()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return try JSONDecoder().decode(T.self, from: data)
+    } catch {
+        return nil
+    }
+}
+
+struct HostReadings: Decodable {
+    let profiles: [Reading]
+}
+
 struct Panel: View {
     let question: Question
     let choices: [Choice]
@@ -65,6 +338,17 @@ struct Panel: View {
     @State private var refreshing = false
     @State private var readings: [String: Reading] = [:]
     @State private var hover: String?
+    @State private var comparing = false
+    @State private var matches: [AccountMatch]?
+    @State private var showingMacs = false
+    @State private var inspecting: Choice?
+    var gaps: Int { matches?.filter { !$0.match }.count ?? 0 }
+    var comparisonLabel: String {
+        if comparing { return "Checking…" }
+        if gaps > 0 { return "\(gaps) to check" }
+        if let matches, !matches.isEmpty { return "Accounts match" }
+        return "Check Macs"
+    }
     var accounts: Bool { question.accounts == true }
     init(question: Question) {
         self.question = question
@@ -79,8 +363,14 @@ struct Panel: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if accounts {
-                    Text(question.title).font(.system(size: 19, weight: .semibold))
+                    Text(question.title).font(.system(size: 19, weight: .semibold)).lineLimit(1)
                     Spacer()
+                    Button {
+                        if matches == nil { compare(show: true) } else { showingMacs = true }
+                    } label: {
+                        Label(comparisonLabel, systemImage: gaps > 0 ? "exclamationmark.triangle.fill" : "desktopcomputer")
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(gaps > 0 ? Color.orange : Color.secondary)
+                    }.buttonStyle(.plain).disabled(comparing).help("Compare signed-in accounts across Macs")
                     Button { refresh(force: true) } label: {
                         Label(refreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
@@ -107,13 +397,26 @@ struct Panel: View {
                     Text("RESETS").frame(width: LimitBar.resetWidth + 5, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundStyle(.secondary)
-                .padding(.horizontal, 23).padding(.bottom, 4)
+                .padding(.leading, 23).padding(.trailing, 61).padding(.bottom, 4)
             }
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
-                            row(item, index).id(index)
+                            HStack(spacing: 0) {
+                                row(item, index)
+                                if accounts {
+                                    if question.route == nil && item.provider == "claude" {
+                                        Button { inspecting = item } label: {
+                                            Image(systemName: "chart.bar.fill").foregroundStyle(Color.accentColor)
+                                                .frame(width: 38, height: 38).contentShape(Rectangle())
+                                        }.buttonStyle(.plain).help("Token breakdown for " + item.title + " (⌘U)")
+                                         .accessibilityLabel("Token breakdown for " + item.title)
+                                    } else {
+                                        Color.clear.frame(width: 38, height: 1)
+                                    }
+                                }
+                            }.id(index)
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 2)
                 }
@@ -128,14 +431,35 @@ struct Panel: View {
                     }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
                 }
                 Spacer()
+                if accounts && question.route == nil && choices[selected].provider == "claude" {
+                    Button { inspecting = choices[selected] } label: {
+                        keyHint("⌘U", "Tokens")
+                    }.buttonStyle(.plain)
+                }
                 keyHint("↑ ↓", "Navigate")
                 keyHint("↩", accounts ? "See options" : "Choose")
                 keyHint("esc", "Close")
             }.padding(.vertical, 11).padding(.horizontal, 21)
-        }.frame(width: 656).background(Color(nsColor: .windowBackgroundColor))
+        }.frame(width: accounts ? 694 : 656).background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $showingMacs) { MacAccounts(rows: matches ?? []) }
+        .sheet(item: $inspecting) { item in TokenBreakdown(account: item) }
         .onAppear {
+            if accounts && question.route != nil { compare(show: false) }
             if question.refreshing == true { refresh(force: false) }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if showingMacs {
+                    if event.keyCode == 53 { showingMacs = false; return nil }
+                    return event
+                }
+                if inspecting != nil {
+                    if event.keyCode == 53 { inspecting = nil; return nil }
+                    return event
+                }
+                if accounts && event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "u"
+                    && question.route == nil && choices[selected].provider == "claude" {
+                    inspecting = choices[selected]
+                    return nil
+                }
                 switch event.keyCode {
                 case 53: finish()
                 case 125: selected = (selected + 1) % choices.count
@@ -158,26 +482,35 @@ struct Panel: View {
         }.foregroundStyle(.secondary)
     }
 
+    func compare(show: Bool) {
+        guard !comparing else { return }
+        comparing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let results: [AccountMatch]? = panelRequest(["_compare"], question.route ?? [:])
+            DispatchQueue.main.async {
+                matches = results ?? [AccountMatch(host: "Check unavailable", name: "",
+                    detail: "Check Rex and refresh to try again. You can still switch on one Mac.", match: false)]
+                comparing = false
+                showingMacs = show
+            }
+        }
+    }
+
     func refresh(force: Bool) {
         refreshing = true
+        if force && matches != nil { compare(show: false) }
         DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            let pipe = Pipe()
-            process.executableURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/claude-switch")
-            process.arguments = force ? ["_meters", "force"] : ["_meters"]
-            process.standardOutput = pipe
-            process.standardInput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
             let results: [Reading]
-            do {
-                try process.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                results = try JSONDecoder().decode([Reading].self, from: data)
-            } catch {
-                results = []
+            if let route = question.route {
+                let reply: HostReadings? = panelRequest(["_view"], [
+                    "route": route, "request": ["op": "meters", "force": force] as [String: Any]
+                ])
+                results = reply?.profiles ?? []
+            } else {
+                results = panelRequest(force ? ["_meters", "force"] : ["_meters"], [:]) ?? []
             }
             DispatchQueue.main.async {
-                readings = Dictionary(uniqueKeysWithValues: results.map { ($0.name, $0) })
+                readings = Dictionary(results.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
                 refreshing = false
             }
         }
@@ -208,7 +541,10 @@ struct Panel: View {
                                 .font(.system(size: 14)).accessibilityLabel("Active here")
                         }
                     }
-                    if let subtitle = item.subtitle {
+                    if accounts, let problem = matches?.first(where: { $0.name == item.id && !$0.match }) {
+                        Text(problem.detail).font(.system(size: 12)).foregroundStyle(.orange)
+                            .lineLimit(2).help(problem.detail)
+                    } else if let subtitle = item.subtitle {
                         let age = reading?.age ?? item.age
                         Text(subtitle + (age.map { "  ·  " + $0 } ?? ""))
                             .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)

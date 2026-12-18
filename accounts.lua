@@ -6,7 +6,7 @@ local function process(id)
 end
 
 local function invoke(argv, input)
-  local result = assert(rex.exec(argv, {timeout = argv[2] == "_group" and 180 or 15, stdin = input}))
+  local result = assert(rex.exec(argv, {timeout = (argv[2] == "_group" or argv[2] == "_view") and 180 or 15, stdin = input}))
   if not result.ok then error(result.stderr, 0) end
   return rex.json.decode(result.stdout)
 end
@@ -144,7 +144,7 @@ local function summary(job, anchor)
   return items
 end
 
-local function progress(job)
+local function progress(job, remote, server)
   local items = summary(job)
   if #items == 0 then
     pick{title = "No recent group switch", items = {{id = "ok", title = "Close"}}}
@@ -162,7 +162,12 @@ local function progress(job)
   end
   table.insert(items, 1, {id = "refresh", title = "Refresh status", subtitle = "You can also run cs --status later."})
   table.insert(items, 1, {id = "ok", title = "Close"})
-  local action = pick{title = "Group switch  ·  " .. title(job.target), items = items}
+  local heading = "Group switch  ·  " .. title(job.target)
+  if server then heading = heading .. "  ·  " .. server end
+  local action = pick{title = heading, items = items}
+  if remote and (action == "refresh" or action == "cancel") then
+    return progress(remote(action == "refresh" and "status" or "cancel", job.token), remote, server)
+  end
   if action == "refresh" then return progress(invoke({cli, "_group", "status"})) end
   if action == "cancel" then return progress(invoke({cli, "_group", "cancel", job.token})) end
 end
@@ -368,6 +373,21 @@ rex.action{
     local pane = assert(rex.session.describe_block{block_id = ctx.block_id}).block
     local host = assert(rex.call("server.status")).host_id
     if not host or pane.host_id ~= host then error("Select a pane running on this host.", 0) end
+    if args.op == "panel" then
+      local request = rex.json.decode(args.request)
+      if request.host ~= host then error("The Rex host changed. Open the picker again.", 0) end
+      local result = assert(rex.exec({cli, "_panel", ctx.session_id, ctx.block_id},
+        {timeout = 100, stdin = args.request}))
+      if not result.ok then error("Could not open Agent Switch on this Mac.", 0) end
+      local response = rex.json.decode(result.stdout)
+      if response.launch then
+        local proc = assert(process(ctx.block_id), "Select a running terminal.")
+        if tostring(proc.pid) ~= response.launcher then error("The pane changed. Choose again.", 0) end
+        split(ctx.block_id, proc, unpack(response.launch))
+        return {reply = "{}"}
+      end
+      return {reply = result.stdout}
+    end
     if args.op == "group" then
       local request = rex.json.decode(args.request)
       if request.host ~= host then error("The Rex host changed. Preview again.", 0) end
@@ -387,17 +407,12 @@ rex.action{
   end,
 }
 
-local function show_accounts(ctx)
-  if ctx.server then return on_host(ctx, "picker") end
-  local id = ctx.block_id
-  if not id then error("Choose a Rex terminal.", 0) end
-  local proc = assert(process(id), "Select a running terminal.")
-  local state = invoke({cli, "_picker", tostring(proc.pid), id, proc.name or ""})
-  native = state.native == true
+local function account_items(state)
   local items = {}
   for _, item in ipairs(state.profiles) do
     local active = item.name == state.profile
     local subtitle = item.name:sub(1, 6) == "codex:" and "OpenAI Codex" or item.email or "Claude Code"
+    if item.duplicate then subtitle = subtitle .. "  ·  Same login as " .. item.duplicate end
     table.insert(items, {id = item.name, title = title(item.name), active = active,
       provider = item.name:sub(1, 6) == "codex:" and "codex" or "claude",
       subtitle = subtitle, meters = item.meters and #item.meters > 0 and item.meters or nil,
@@ -412,6 +427,126 @@ local function show_accounts(ctx)
   end
   table.insert(items, {id = "+", title = "＋ Add account…"})
   table.insert(items, {id = "@refresh", title = "Refresh usage"})
+  return items
+end
+
+local function remote_accounts(ctx)
+  if not ctx.session_id or not ctx.block_id then error("Choose a remote Rex terminal.", 0) end
+  local route = {server = ctx.server, session = ctx.session_id, block = ctx.block_id}
+  local function call(request)
+    local result = invoke({cli, "_view"}, rex.json.encode({route = route, request = request}))
+    if result.error then error(ctx.server .. " · " .. result.error, 0) end
+    return result
+  end
+  local state = call{op = "open"}
+  if state.legacy then return on_host(ctx, "picker") end
+  route.host = assert(state.host)
+  native = true
+  local function question(spec)
+    spec.title = spec.title .. "  ·  " .. ctx.server
+    spec.route = route
+    return pick(spec)
+  end
+  local function select_account(name)
+    local options = call{op = "options", anchor = state.anchor, target = name}
+    if options.issue then
+      local fix = question{title = title(name), items = {
+        {id = "back", title = options.issue, subtitle = "Back to accounts"},
+        {id = "login", title = "Sign in on " .. ctx.server, subtitle = "Opens a terminal split for this profile."},
+      }}
+      if fix == "login" then call{op = "login", target = name, anchor = state.anchor} end
+      return fix
+    end
+    local items, plans = {}, options.plans
+    local count = 0
+    for _, scope in ipairs({"pane", "session", "rex"}) do
+      local n = #plans[scope].rows
+      if n > count then
+        local text = scope == "pane" and "Switch just this chat" or ("Review " .. chat_count(n)
+          .. (scope == "session" and " in this session" or " on " .. ctx.server))
+        table.insert(items, {id = scope, title = text, symbol = icons[scope]})
+        count = n
+      end
+    end
+    if options.matched then
+      table.insert(items, {id = "connected", title = "Review connected Macs", symbol = icons.connected,
+        subtitle = "Only Macs with the same verified login can participate."})
+    end
+    table.insert(items, {id = "split", title = "Start a new chat on " .. ctx.server, symbol = icons.split,
+      subtitle = "Open a split and keep the original chat running."})
+    if #options.notes > 0 then
+      table.insert(items, {id = "skipped", title = "Why are some chats missing?", subtitle = options.notes[1]})
+    end
+    local selected = state.scopes[name:sub(1, 6) == "codex:" and "codex" or "claude"]
+    while true do
+      local scope = question{title = title(name), items = items, selectedID = selected,
+        hint = not options.matched and "Use on this host only" or nil}
+      if not scope or scope == "back" then return scope end
+      local request = {op = "switch", scope = scope, target = name, anchor = state.anchor, key = options.key}
+      if scope == "split" then
+        request.op = "split"
+        call(request)
+        return
+      elseif scope == "skipped" then
+        question{title = "Skipped chats", review = true, items = summary({rows = {}, notes = options.notes})}
+      else
+        selected = scope
+        local plan = plans[scope]
+        if scope == "connected" then
+          request.op = "connected"
+          plan = call(request)
+        end
+        local available = #plan.rows > 0
+        local note = name:sub(1, 6) == "codex:" and "Codex starts fresh after /exit."
+          or "Claude waits for idle. Save drafts first. The destination can see chat history and files."
+        local decision = question{
+          title = available and ("Switch to " .. title(name)) or "No matching chats",
+          items = summary(plan), review = true, hint = available and note or nil,
+          confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
+        }
+        if decision ~= "back" then
+          if available and decision == "yes" then
+            request.stamp = plan.stamp
+            local started = call(request)
+            if scope == "connected" then progress(started) end
+          end
+          return
+        end
+      end
+    end
+  end
+  local items = account_items(state)
+  local choice = question{title = "Agent Accounts", items = items, accounts = true,
+    refreshing = state.refreshing, selectedID = state.profile}
+  if choice == "@pending" then
+    local function status(op, token) return call{op = op, anchor = state.anchor, token = token} end
+    progress(status("status"), status, ctx.server)
+  elseif choice == "+" then
+    local agent = question{title = "Add account", items = {
+      {id = "claude", provider = "claude", title = "Claude Code"},
+      {id = "codex", provider = "codex", title = "OpenAI Codex"},
+    }}
+    if agent == "claude" or agent == "codex" then
+      local value = rex.ui.input{title = "New " .. agent .. " nickname on " .. ctx.server,
+        placeholder = "Work", confirm = "Sign in in a split"}
+      if value then call{op = "add", agent = agent, nickname = value, anchor = state.anchor} end
+    end
+  elseif choice == "@refresh" then
+    call{op = "meters", force = true}
+    return remote_accounts(ctx)
+  elseif choice and choice ~= "back" then
+    if select_account(choice) == "back" then return remote_accounts(ctx) end
+  end
+end
+
+local function show_accounts(ctx)
+  if ctx.server then return remote_accounts(ctx) end
+  local id = ctx.block_id
+  if not id then error("Choose a Rex terminal.", 0) end
+  local proc = assert(process(id), "Select a running terminal.")
+  local state = invoke({cli, "_picker", tostring(proc.pid), id, proc.name or ""})
+  native = state.native == true
+  local items = account_items(state)
   local choice = pick{title = "Agent Accounts", items = items, accounts = true,
     refreshing = state.refreshing, selectedID = state.profile}
   if not choice then return end
