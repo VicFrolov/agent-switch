@@ -37,7 +37,8 @@ Open new panes or restart Claude from a shell that has loaded the setting. Exist
 
 ```sh
 cs                   # Open the picker
-cs list              # List profiles
+cs list              # List profiles and flag duplicate Claude logins
+cs login             # Choose which Claude sign-in to refresh
 cs add work          # Sign in to Claude
 cs add codex:work    # Sign in to Codex
 cs --usage           # Refresh usage
@@ -45,6 +46,8 @@ cs --breakdown work  # Explore local Claude tokens over the last 24 hours
 cs --status          # Check a group switch
 cs update            # Update this Mac
 ```
+
+In a managed zsh shell, `claude auth login` asks which profile to update when you already have a Claude sign-in. Use **+** to add another account. [Fix a duplicate login](docs/guide.md#claude-sign-ins).
 
 During a `cs` chat, press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picker.
 

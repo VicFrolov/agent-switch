@@ -136,6 +136,14 @@ The report reads local Claude Code history on demand. It matches account IDs in 
 
 For a terminal or a different Mac, run `cs --breakdown work 7d` on that Mac. Omit the nickname for the default Claude account and the period for 24 hours.
 
+### Claude sign-ins
+
+Run `cs login` to choose a Claude profile by number or nickname. Press **+** for a new sign-in or **Enter** to cancel. The interactive zsh wrapper offers the same choice for `claude auth login` when a Claude sign-in or additional profile already exists. To refresh a specific profile directly, run `cs login default` or `cs login work`.
+
+If **Same login as** appears in `cs list` or **⌘⇧A**, both profiles have the same saved email. Run `cs login default --email you@example.com` with the email you want for that profile. Confirm the browser account before authorizing. Claude uses the address as a hint and may reuse a browser session. Agent Switch checks the resulting email and warns on a duplicate or mismatch. Claude may already have saved the returned login. Retry with the intended account if that happens.
+
+Direct binaries, `command claude`, explicit Claude configuration directories, noninteractive calls and Console logins bypass the chooser. The chooser only handles Claude Code subscription sign-ins. Shared projects and tools stay in place.
+
 ## Terminal commands
 
 ```sh

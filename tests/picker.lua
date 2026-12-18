@@ -134,7 +134,7 @@ accounts()
 
 local function open(initial, ...)
   state = initial
-  state.profiles = {{name = "default", usage = "5h 70% used"}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
+  state.profiles = {{name = "default", usage = "5h 70% used", duplicate = initial.duplicate}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
   questions, responses = {}, {...}
   command, focused, split, paste = nil, nil, nil, nil
   action({block_id = here})
@@ -157,7 +157,10 @@ end
 
 local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true}
 local codex = {profile = "codex:default", agent = "codex", pid = 9, can_queue = true}
+claude.duplicate = "personal"
 open(claude, "default")
+assert(questions[1].items[1].subtitle:find("Same login as personal"))
+claude.duplicate = nil
 assert(not command and not split)
 open(claude, "personal")
 assert(not command)

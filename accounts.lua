@@ -398,6 +398,7 @@ local function show_accounts(ctx)
   for _, item in ipairs(state.profiles) do
     local active = item.name == state.profile
     local subtitle = item.name:sub(1, 6) == "codex:" and "OpenAI Codex" or item.email or "Claude Code"
+    if item.duplicate then subtitle = subtitle .. "  ·  Same login as " .. item.duplicate end
     table.insert(items, {id = item.name, title = title(item.name), active = active,
       provider = item.name:sub(1, 6) == "codex:" and "codex" or "claude",
       subtitle = subtitle, meters = item.meters and #item.meters > 0 and item.meters or nil,

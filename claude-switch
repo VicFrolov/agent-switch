@@ -23,7 +23,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -52,7 +52,8 @@ cs codex:default           Start Codex with your regular Codex home
 cs add codex:NAME          Sign in to a separate Codex home
 cs codex:NAME resume       Choose a saved chat in that Codex home
 cs NAME --resume UUID      Resume that exact local conversation
-cs login NAME              Refresh a saved sign-in
+cs login                   Choose a Claude profile to sign in or add one
+cs login NAME              Refresh only NAME (use --email ADDRESS to prefill Claude)
 
 Use a local nickname like Personal or "Work Account" (saved as work-account).
 Enter your email in the Claude sign-in window.
@@ -190,17 +191,27 @@ def names():
     return ["default"] + saved_profiles(PROFILES)
 
 
+def claude_email(name):
+    path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
+    account = read_json(path).get("oauthAccount")
+    email = account.get("emailAddress") if isinstance(account, dict) else None
+    return clean(email).strip() if isinstance(email, str) else ""
+
+
 def label(name):
     if codex(name):
         return "Codex · " + name.removeprefix("codex:")
-    path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
-    try:
-        email = json.loads(path.read_text()).get("oauthAccount", {}).get("emailAddress")
+    return claude_email(name) or "Sign in with cs login " + name
+
+
+def duplicate_logins():
+    by_email = {}
+    for name in names():
+        email = claude_email(name).casefold()
         if email:
-            return "".join(c for c in email if c.isprintable())
-    except (OSError, ValueError, AttributeError):
-        pass
-    return "Sign in with cs login " + name
+            by_email.setdefault(email, []).append(name)
+    return {name: ", ".join(n for n in group if n != name)
+            for group in by_email.values() if len(group) > 1 for name in group}
 
 
 def environment(name, *, link=True):
@@ -240,8 +251,39 @@ def check_login(name, *, link=True):
     return state
 
 
-def login(name, new):
+def login(name, new, options=(), *, replace=False):
     path = folder(name)
+    if not new and name not in names():
+        raise Problem(f"Unknown profile. Run cs add {name} first.")
+    existing = {claude_email(n).casefold(): n for n in names() if n != name}
+    existing.pop("", None)
+    old = "" if new else claude_email(name)
+    args = list(options)
+    requested = [arg.partition("=")[2] for arg in args if arg.startswith("--email=")]
+    for i, arg in enumerate(args):
+        if arg == "--email":
+            requested.append(args[i + 1] if i + 1 < len(args) else "")
+    if old.casefold() in existing:
+        old = ""
+        if not requested:
+            if not sys.stdin.isatty():
+                raise Problem(f"Duplicate login. Use cs login {name} --email ADDRESS with a different email.")
+            address = input(f"  Duplicate login. Email for {name} (Enter to cancel) › ").strip()
+            if not address:
+                raise Problem("Sign-in cancelled. No changes made.")
+            requested.append(address)
+            args.extend(["--email", address])
+    if len(requested) > 1 or (requested and "@" not in requested[0]):
+        raise Problem("Use --email with one email address.")
+    expected = requested[0].strip() if requested else old
+    duplicate = existing.get(expected.casefold())
+    if duplicate:
+        raise Problem(f"That email is already saved as {duplicate}. Pick another email for {name}.")
+    if old and not replace and expected.casefold() != old.casefold():
+        raise Problem(f"{name} belongs to {old}. Choose + to add an account, or run "
+                      f"cs login {name} --email ADDRESS to replace this sign-in explicitly.")
+    if not requested and old:
+        args.extend(["--email", old])
     if new:
         if name == "default":
             raise Problem("The default account is already registered.")
@@ -249,11 +291,46 @@ def login(name, new):
         print("Profiles share local project history, settings, skills and plugins.")
         print("Only add accounts you trust with this workspace.")
     print(f"Sign in to {name} in Claude's browser window.", flush=True)
-    if subprocess.call([CLAUDE, "auth", "login"], env=environment(name)):
+    if subprocess.call([CLAUDE, "auth", "login", *args], env=environment(name)):
         raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
-    check_login(name)
     cache_file(name).unlink(missing_ok=True)
-    print(f"Saved {name}  ·  {label(name)}")
+    status = check_login(name)
+    email = status.get("email")
+    if not isinstance(email, str) or "@" not in email:
+        raise Problem(f"Could not verify the email for {name}. Check claude auth status for this profile.")
+    email = clean(email).strip()
+    same = existing.get(email.casefold())
+    if same:
+        raise Problem(f"{name} now uses {email}, the same login as {same}. "
+                      f"Run cs login {name} --email ADDRESS with the intended work email.")
+    if expected and expected.casefold() != email.casefold():
+        raise Problem(f"Claude signed {name} into {email}. Expected {expected}. "
+                      f"Run cs login {name} --email {expected} to retry.")
+    print(f"Saved {name}  ·  {email}")
+
+
+def login_picker(options):
+    choices = names()
+    duplicates = duplicate_logins()
+    print("\n  Which Claude profile should sign in?\n")
+    for i, name in enumerate(choices, 1):
+        warning = f"  ·  Same login as {duplicates[name]}" if name in duplicates else ""
+        print(f"  {i}   {name}   {label(name)}{warning}")
+    print("  +   Add a separate login")
+    while True:
+        value = input("\n  Number, nickname, + or Enter to cancel › ").strip()
+        if not value:
+            return
+        if value == "+":
+            name = ask_nickname()
+            if name:
+                return login(name, True, options)
+            return
+        if value in choices:
+            return login(value, False, options)
+        if value.isdecimal() and 1 <= int(value) <= len(choices):
+            return login(choices[int(value) - 1], False, options)
+        print("  Choose a listed profile or + to add one.")
 
 
 def snapshot(name, pid):
@@ -1123,7 +1200,12 @@ def scope_plans(anchor, session, target):
 
 
 def profiles():
-    return [{"name": n, "email": label(n), **usage(n)} for n in names() + codex_names()]
+    duplicates = duplicate_logins()
+    rows = [{"name": n, "email": label(n), **usage(n)} for n in names() + codex_names()]
+    for row in rows:
+        if row["name"] in duplicates:
+            row["duplicate"] = duplicates[row["name"]]
+    return rows
 
 
 def remote(args):
@@ -1208,6 +1290,7 @@ def prepare(name, pid, current, target):
 
 def choose(active=None, *, hosted=False):
     items = names() + codex_names()
+    duplicates = duplicate_logins()
     print("\n  Agent accounts\n")
     for i, name in enumerate(items, 1):
         title = f"☑︎  {name}  ·  Active" if name == active else (f"☐  {name}" if active else name)
@@ -1215,6 +1298,8 @@ def choose(active=None, *, hosted=False):
             detail = usage(name).get("usage", "")
         else:
             detail = "" if codex(name) else label(name)
+        if name in duplicates:
+            detail += f"  ·  Same login as {duplicates[name]}"
         print(f"  {i}   {title}   {detail}")
     print("\n  +   Add Claude account     Run cs add codex:NAME to add Codex")
     if active and not codex(active):
@@ -1938,7 +2023,9 @@ def main(args):
     if implicit:
         args = args[1:]
         keep = parse(args)
-        if keep is None or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
+        sign_in = (args[:2] == ["auth", "login"] and not {"-h", "--help", "--console"}.intersection(args[2:])
+                   and (len(names()) > 1 or claude_email("default")))
+        if (keep is None and not sign_in) or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
             os.getenv(key) for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "ORCA_PANE_KEY",
                                       *PROVIDER_ENV)
         ):
@@ -1947,6 +2034,8 @@ def main(args):
     PROFILES.mkdir(mode=0o700, exist_ok=True)
     CODEX_PROFILES.mkdir(mode=0o700, exist_ok=True)
     if implicit:
+        if sign_in:
+            return login_picker(args[2:])
         return run("default", args, keep)
     if not args:
         choice = choose()
@@ -1955,8 +2044,10 @@ def main(args):
     elif args == ["resume"]:
         return handoff()
     elif args == ["list"]:
+        duplicates = duplicate_logins()
         for name in names() + codex_names():
-            print(name if codex(name) else f"{name}   {label(name)}")
+            warning = f"  ·  Same login as {duplicates[name]}" if name in duplicates else ""
+            print(name if codex(name) else f"{name}   {label(name)}{warning}")
     elif args == ["_host"]:
         try:
             print(json.dumps(host_request(json.load(sys.stdin))))
@@ -2029,8 +2120,10 @@ def main(args):
         name = new_nickname(args[1]) if len(args) == 2 else ask_nickname()
         if name:
             login(name, True)
-    elif args[0] == "login" and len(args) == 2:
-        login(nickname(args[1]), False)
+    elif args == ["login"]:
+        login_picker([])
+    elif args[0] == "login" and (len(args) == 2 or (len(args) == 4 and args[2] == "--email")):
+        login(nickname(args[1]), False, args[2:], replace=len(args) == 4)
     elif args[0] in ("add", "login"):
         print(HELP)
     else:
