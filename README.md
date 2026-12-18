@@ -2,6 +2,8 @@
 
 Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS terminal pane or across Rex sessions and connected Macs.
 
+> **Claude profiles share local data by design.** Each profile can access the same [project history, settings and tools](docs/guide.md#what-carries-over). Only add accounts allowed to share that data. If you need to keep work and personal chats or different clients’ projects separate, use separate macOS user accounts.
+
 ![Switching three Claude chats to work in Rex](docs/agent-switch.gif)
 
 ## Switch accounts in Rex
@@ -27,9 +29,9 @@ If Claude asks to copy the session in every pane, choose **Don’t ask again** w
 export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
 ```
 
-Open new panes or restart Claude from a shell that has loaded the setting. Existing chats keep their original environment. Agent Switch still asks you to confirm group switches.
+Open new panes or restart Claude from a shell that has loaded the setting. Existing chats keep their original environment. Agent Switch still asks you to confirm single-pane and group switches.
 
-**Use only with trusted accounts.** Claude profiles share local history, settings and tools. This setting also affects Claude outside Agent Switch. The destination account can see the chat and files Claude read. [Limit it to one session or undo it](docs/guide.md#claude-account-prompts).
+**Use only with trusted accounts.** This setting also affects Claude outside Agent Switch. The destination account can see the chat and files Claude read. [Limit it to one session or undo it](docs/guide.md#claude-account-prompts).
 
 ## Terminal commands
 
