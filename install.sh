@@ -52,6 +52,8 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "a9f178fed816af0889eda2f1590ccf676e0858f46017f3cc4de9cf79a803414e",
+        "931be7130fff7946a986ccf249319cbc89611e8fb43be417b633624a9107445a",
         "9237fc7a15e1ea514783a50b7ef55cda1426f9c541cccc3e9a76b3292618cf6f",
         "6bf5ab7cd468e78735a7eda9fd43a2d794ce38b49f0a608f21c7adac90c49135",
         "84b67a213b009e8d162decb9d428cd5434ab9039d576d9c81d833e65dd97b2d1",
@@ -193,7 +195,10 @@ def plan_panel():
             print(build.stderr.decode(errors="replace"), file=sys.stderr)
     if before is not None:
         sys.exit("Could not update the native panel. Use --compact for the built-in picker.")
-    print("Using the built-in Rex picker. Install Apple Command Line Tools for the native panel.")
+    print("\nNative panel not built, so the built-in Rex picker is in use for now.\n"
+          "The panel needs full Xcode; Command Line Tools alone lack SwiftUI's macros. Install Xcode, then run\n"
+          "  sudo xcode-select -s /Applications/Xcode.app && sudo xcodebuild -license accept\n"
+          "and run cs update again.\n")
 
 
 if use_rex:

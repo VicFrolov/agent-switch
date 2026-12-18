@@ -22,7 +22,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.8.3"
+VERSION = "0.8.4"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -1623,8 +1623,6 @@ def update_install():
         options.append("--no-rex")
     elif not shutil.which("rex"):
         raise Problem("Open a shell with Rex on PATH to update the picker too.")
-    elif not (config / "claude-switch/AgentPanel").is_file():
-        options.append("--compact")
     with tempfile.TemporaryDirectory(prefix="agent-switch-") as tmp:
         checkout = Path(tmp) / "repo"
         clone = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "main",

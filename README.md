@@ -47,7 +47,7 @@ During a `cs` chat, press <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> to reopen the picke
 
 ## Install
 
-You’ll need zsh, Git, Python 3.9+, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Start one Claude chat first. [Codex](https://developers.openai.com/codex/cli/) and [Rex](https://www.superlogical.com/rex) are optional. Apple Command Line Tools enable the native panel and handoffs.
+You’ll need zsh, Git, Python 3.9+, and [Claude Code](https://code.claude.com/docs/en/setup) at `~/.local/bin/claude`. Start one Claude chat first. [Codex](https://developers.openai.com/codex/cli/) and [Rex](https://www.superlogical.com/rex) are optional. Xcode enables the native panel and handoffs (Command Line Tools alone are not enough).
 
 ```sh
 git clone https://github.com/VicFrolov/agent-switch.git
