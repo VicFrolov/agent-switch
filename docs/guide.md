@@ -98,13 +98,17 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 
 ## Remote Rex sessions
 
-Install Agent Switch 0.8 or later on each Mac. Run `rex hosts check` on the Mac you plan to switch from. Each remote Mac needs an open Rex pane and its own sign-in. Use `cs add work` or `cs add codex:work` to add a missing profile and `cs login default` to sign in to the default Claude profile.
+Install Agent Switch 0.10 or later on both Macs for the native remote picker. Connect to the remote host in Rex and open a pane there. Press **⌘⇧A**. The panel opens on the Mac you're using, with the host name at the top and that host’s accounts, usage and reset times. Token breakdowns stay local. Run **⌘U** in a local picker on the host to see its breakdown.
 
-- **Review … on this Mac** covers Rex sessions on the Mac hosting the chats.
-- **Review connected Macs** checks the other hosts configured on the Mac running the picker. Choose this option from a local Rex pane or run `cs --switch work --scope connected --preview`. Check the machine names, pane IDs and any skips. To confirm in a shell, rerun without `--preview` and answer **y**. A switch needs at least one matching remote chat.
-- From a **remote pane**, **⌘⇧A** opens a temporary split on the host Mac. Its menu uses the host’s own profiles, sessions and configured hosts. Press Return without a selection to close it.
+**One Mac can have extra accounts.** For example, a Claude profile named `work` only on the Mini can still resume a Mini chat. To use the same profile on both Macs, run `cs add work` on the laptop and sign in with the same email. A Codex profile named `codex:work` is separate. Existing profiles use `cs login work` or `cs login codex:work`. Each Mac keeps its own sign-ins.
 
-Only same-agent profiles with the same nickname and verified email participate. The switcher compares email hashes. The Rex connection carries profile names, host and pane identifiers, switch requests and status. Each Mac keeps its own credentials, chat history, and MCP connections. Review the listed chats before confirming. Offline hosts, missing profiles and login mismatches appear in the preview.
+- **Check Macs** or `cs --check` compares saved profiles with your configured Rex hosts. A remote panel automatically compares the selected host with your Mac. Click the result to see missing profiles, different logins, sign-in problems and unreachable hosts. Use **Refresh** after signing in.
+- **Switch just this chat** and the session and host choices only affect the Mac named in the panel. Review the affected panes before confirming. Adding an account, signing in or deliberately starting another chat opens a split.
+- **Review connected Macs** uses the viewing Mac's host list. Only profiles with the same agent, nickname and verified email can participate. A gap in a different profile is fine. Check the affected panes and any skips before confirming. From a shell, preview with `cs --switch work --scope connected --preview`, then omit `--preview` and answer **y** to confirm.
+
+Agent Switch compares email hashes reported by the CLIs. Matching emails do not verify identical workspace access, plans or permissions. Rex carries profile names, usage readings, host and pane identifiers, switch requests and status. Credentials, transcripts and MCP connections stay on each Mac.
+
+An older host or a viewer without the native panel can still use the numbered terminal picker. Press Return without a selection to close it. Updating and reloading the Rex configuration changes the shortcut for existing panes. Running chats keep their current launcher and environment until relaunched.
 
 Each Mac handles its own queue. A disconnect can leave some hosts switched and others pending. Check `cs --status` or run `cs --cancel` on the initiating Mac. Check the affected Mac directly if it cannot be reached. Cancellation stops pending work only. New panes and reconnecting hosts are never added to an approved switch.
 
@@ -149,6 +153,7 @@ Direct binaries, `command claude`, explicit Claude configuration directories, no
 ```sh
 cs                           # Pick an agent and profile
 cs list                      # Show local profiles
+cs --check                   # Compare logins across Macs
 cs --usage                   # Refresh Claude and Codex plan usage
 cs add personal              # Add a Claude login
 cs add codex:work            # Add a Codex login

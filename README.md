@@ -8,6 +8,8 @@ Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS termi
 
 Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts**. Check [usage and reset times](docs/guide.md#account-usage), then pick an account. ✓ marks the active one.
 
+**Using two Macs?** The panel names the Mac hosting your chat. **Check Macs** compares logins. A missing profile only affects that Mac. To switch across Macs, match the agent, nickname and signed-in email. [How it works](docs/guide.md#remote-rex-sessions)
+
 **Where did my Claude tokens go?** Click the chart beside a Claude account or highlight it and press **⌘U**. [Explore sessions, agents and activity](docs/guide.md#claude-token-breakdown) on this Mac without switching.
 
 | Where | Example choices |
@@ -38,6 +40,7 @@ Open new panes or restart Claude from a shell that has loaded the setting. Exist
 ```sh
 cs                   # Open the picker
 cs list              # List profiles and flag duplicate Claude logins
+cs --check           # Compare logins across Rex hosts
 cs login             # Choose which Claude sign-in to refresh
 cs add work          # Sign in to Claude
 cs add codex:work    # Sign in to Codex

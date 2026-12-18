@@ -281,6 +281,7 @@ local original_call = stub.block.call
 stale = false
 stub.block.call = function() error("The viewer tried to read a remote PID.") end
 stub.exec = function(argv)
+  if argv[2] == "_view" then return {ok = true, stdout = '{"legacy":true}'} end
   assert(argv[1] == "/test/rex" and argv[2] == "--autostart=false" and argv[3] == "-S" and argv[4] == "host")
   assert(argv[5] == "do" and argv[6] == "agent_accounts_host")
   assert(argv[7] == "-s" and argv[8] == "session" and argv[9] == "-b" and argv[10] == here)
@@ -324,3 +325,36 @@ stub.exec = function(argv, opts)
 end
 assert(host_action(target, {op = "group", request = '{"op":"preview","host":"host"}'}).reply == "response")
 assert(not pcall(host_action, target, {op = "group", request = '{"op":"preview","host":"other"}'}))
+
+-- A remote picker renders on the viewer. Only the host can act on a chat.
+local sent, response, approved = {}, {"work", "pane", "yes"}, false
+split = nil
+stub.exec = function(argv, opts)
+  local input = rex.json.decode(opts.stdin)
+  if argv[1]:find("AgentPanel", 1, true) then
+    assert(input.route.server == "host" and input.route.host == "server-id" and input.title:find("host"))
+    assert(not split)
+    if input.review then approved = true end
+    return {ok = true, stdout = rex.json.encode({id = table.remove(response, 1) or ""})}
+  end
+  assert(argv[2] == "_view")
+  local request = input.request
+  table.insert(sent, request.op)
+  local data
+  if request.op == "open" then
+    data = {host = "server-id", anchor = "pane", profile = "default", profiles = {{name="work"}}, scopes = {}}
+  elseif request.op == "options" then
+    assert(input.route.host == "server-id" and request.anchor == "pane" and request.target == "work")
+    local plan = {stamp = "checked", rows = {{source = "default", place = "Pane", status = "idle"}}}
+    data = {key = "verified", matched = false, plans = {pane = plan, session = plan, rex = plan}, notes = {}}
+  else
+    assert(approved and request.op == "switch" and request.stamp == "checked" and request.key == "verified")
+    data = {rows = {}}
+  end
+  return {ok = true, stdout = rex.json.encode(data)}
+end
+action(remote)
+assert(table.concat(sent, ",") == "open,options,switch" and not split)
+sent, response, approved = {}, {"work", "pane", ""}, false
+action(remote)
+assert(table.concat(sent, ",") == "open,options" and not split)

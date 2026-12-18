@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local Claude Code and Codex profiles."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
 import hashlib
@@ -23,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.9.1"
+VERSION = "0.10.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -42,6 +43,7 @@ cs list                    List saved profiles
 cs update                  Install the latest main build on this Mac
 cs --switch NAME --scope S Preview and confirm a switch (add --preview to only list)
                            S = tab, session, rex, app or all on this Mac, or connected across Macs
+cs --check                 Compare sign-ins with saved Rex hosts
 cs --usage                 Refresh Claude and Codex plan usage
 cs --breakdown [NAME] [5h|24h|7d]  Show local Claude tokens (default profile, last 24h)
 cs --status                Show the latest group switch
@@ -66,6 +68,10 @@ Claude read. Claude may ask to copy the chat to a new ID. Some MCP connectors ne
 
 
 class Problem(Exception):
+    pass
+
+
+class SignedOut(Problem):
     pass
 
 
@@ -244,8 +250,10 @@ def check_login(name, *, link=True):
         state = json.loads(result.stdout)
     except (ValueError, subprocess.TimeoutExpired):
         raise Problem(f"Could not check {name}. Run cs login {name}.")
+    if state.get("loggedIn") is False:
+        raise SignedOut(f"Sign in first with cs login {name}.")
     if result.returncode or not state.get("loggedIn"):
-        raise Problem(f"Sign in first with cs login {name}.")
+        raise Problem(f"Could not check {name}. Run cs login {name}.")
     if state.get("authMethod") != "claude.ai":
         raise Problem("Claude is using a different auth method. Check API or provider settings.")
     return state
@@ -974,7 +982,10 @@ def codex_usage(name, *, identity=False):
             send_rpc(method="initialized")
             if identity:
                 send_rpc(id=2, method="account/read", params={"refreshToken": False})
-                return (response(2).get("account") or {}).get("email")
+                account = response(2)
+                if "account" in account and account["account"] is None:
+                    raise SignedOut(f"Sign in first with cs login {name}.")
+                return (account.get("account") or {}).get("email")
             send_rpc(id=2, method="account/rateLimits/read")
             result = response(2)
             if not result:
@@ -1165,19 +1176,24 @@ def handoff_draft(state):
     return {"text": "".join(c for c in note if c.isprintable() or c in "\n\t"), "hint": hint}
 
 
-def picker(args):
-    pid, block, process = args
-    state = inspect_pane(pid, block, [], process)
-    state.update(profiles=profiles(), scopes=last_scopes())
-    panel = HOME / ".config/claude-switch/AgentPanel"
-    state["native"] = panel.is_file() and os.access(panel, os.X_OK)
+def pending_group():
     latest = read_json(BATCH)
     remote_pending = sum(1 for peer in latest.get("peers", []) if peer.get("pending"))
     if remote_pending or (latest and any(r["status"] in PENDING + ("queued", "requested") for r in latest["rows"])):
         job = batch_status()
         count = sum(r["status"] in PENDING + ("queued", "requested") for r in job["rows"])
         if count or remote_pending:
-            state["pending"] = dict(count=count, target=job["target"], connected=bool(remote_pending))
+            return dict(count=count, target=job["target"], connected=bool(remote_pending))
+
+
+def picker(args):
+    pid, block, process = args
+    state = inspect_pane(pid, block, [], process)
+    state.update(profiles=profiles(), scopes=last_scopes())
+    panel = HOME / ".config/claude-switch/AgentPanel"
+    state["native"] = panel.is_file() and os.access(panel, os.X_OK)
+    if pending := pending_group():
+        state["pending"] = pending
     state["refreshing"] = any(needs_refresh(n) for n in names() + codex_names())
     if state["refreshing"] and not state["native"]:
         with contextlib.suppress(OSError):
@@ -1605,6 +1621,8 @@ def profile_key(name):
     if name not in names() + codex_names():
         raise Problem("Profile missing. Add the same nickname on this Mac.")
     if codex(name):
+        if any(os.getenv(key) for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")):
+            raise Problem("Could not verify Codex with a provider override.")
         email = codex_usage(name, identity=True)
     else:
         email = check_login(name, link=False).get("email")
@@ -1613,11 +1631,198 @@ def profile_key(name):
     return hashlib.sha256(email.strip().casefold().encode()).hexdigest()
 
 
+def identities():
+    def check(name):
+        try:
+            return {"key": profile_key(name)}
+        except SignedOut:
+            return {"issue": "Signed out"}
+        except UNAVAILABLE:
+            return {"issue": "Couldn’t verify login"}
+
+    accounts = names() + codex_names()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(accounts, pool.map(check, accounts)))
+
+
+def compare_accounts(local, remote, label):
+    rows = []
+    for name in sorted(local.keys() | remote.keys()):
+        left, right = local.get(name), remote.get(name)
+        issues = []
+        for mac, item in (("This Mac", left), (label, right)):
+            if not item:
+                issues.append(f"{mac} · Missing · cs add {name}")
+            elif not item.get("key"):
+                issues.append(f"{mac} · {item.get('issue', 'Unverified')} · cs login {name}")
+        if not issues and left["key"] != right["key"]:
+            issues.append("Different logins · Check both accounts before switching across Macs")
+        rows.append(dict(name=name, host=label, match=not issues,
+                         detail=" • ".join(issues) or "Same login on both Macs"))
+    return rows
+
+
+def compare_macs(route=None):
+    if route:
+        hosts = [dict(label=route["server"], host=route["host"])]
+    else:
+        listing = json.loads(rex("hosts", "--json"))
+        hosts = [dict(label=h["host"]["label"]) for h in listing.get("hosts", []) if h.get("host", {}).get("label")]
+    if not hosts:
+        return []
+    rows = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        local = pool.submit(identities)
+        for peer in hosts:
+            label = peer["label"]
+            try:
+                if route:
+                    accounts = panel_call(route, {"op": "inventory"})
+                else:
+                    peer["host"] = json.loads(rex("-S", label, "api", "call", "server.status"))["host_id"]
+                    accounts = peer_request(peer, "inventory")
+                rows.extend(compare_accounts(local.result(), accounts["accounts"], label))
+            except UNAVAILABLE:
+                rows.append(dict(host=label, name="", match=False,
+                                 detail="Can’t check this Mac. Check the connection and update Agent Switch on both Macs."))
+    return rows
+
+
+def panel_call(route, request):
+    args = dict(op="panel", request=json.dumps(dict(request, host=route["host"])))
+    result = json.loads(rex("-S", route["server"], "do", "agent_accounts_host",
+                            "-s", route["session"], "-b", route["block"],
+                            "--args", json.dumps(args), "--json", timeout=110))
+    data = json.loads(result["reply"])
+    if data.get("error"):
+        raise Problem(data["error"])
+    return data
+
+
+def panel_rows(plan):
+    return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"])
+            for row in plan["rows"]]
+
+
+def panel_request(request, session, block):
+    if request["host"] != json.loads(rex("api", "call", "server.status"))["host_id"]:
+        raise Problem("The Rex host changed. Open the picker again.")
+    op = request["op"]
+    if op == "inventory":
+        return {"accounts": identities()}
+    if op == "meters":
+        refresh_usage(force=request.get("force") is True)
+        return {"profiles": panel_profiles()}
+    if not any(block in blocks for _, _, blocks in windows(session)):
+        raise Problem("The pane moved. Open the picker again.")
+    proc = json.loads(rex("block", "call", "-s", session, "-b", block, "process"))["foreground"]
+    pid = str(proc["pid"])
+    state = inspect_pane(pid, block, [], proc.get("name", ""))
+    anchor = [session, block, pid, proc.get("cwd"), *(state.get(k) for k in ("pid", "id", "profile", "queued"))]
+    stamp = hashlib.sha256(json.dumps(anchor).encode()).hexdigest()
+    if op == "open":
+        result = dict(anchor=stamp, scopes=last_scopes(), profiles=panel_profiles(),
+                      refreshing=any(needs_refresh(n) for n in names() + codex_names()))
+        if state.get("profile"):
+            result["profile"] = state["profile"]
+        if pending := pending_group():
+            result["pending"] = pending
+        return result
+    if request.get("anchor") != stamp:
+        raise Problem("The selected chat changed. Open the picker again.")
+    if op in ("status", "cancel"):
+        if op == "cancel" and not request.get("token"):
+            raise Problem("Choose a pending switch first.")
+        job = group_status(op == "cancel", request.get("token"))
+        return dict(rows=panel_rows(job), target=job.get("target"), token=job.get("token"))
+    if op == "add":
+        if request.get("agent") not in ("codex", "claude"):
+            raise Problem("Choose Claude or Codex.")
+        return {"launch": ["add", new_nickname(request["nickname"], request["agent"])], "launcher": pid}
+    target = request["target"]
+    if target not in names() + codex_names():
+        raise Problem("Choose a saved account on this Mac.")
+    if op == "login":
+        return {"launch": ["login", target], "launcher": pid}
+    try:
+        key = profile_key(target)
+    except UNAVAILABLE as error:
+        if op == "options":
+            return {"issue": "Signed out" if isinstance(error, SignedOut) else "Couldn’t verify this login"}
+        raise
+    if op == "options":
+        plans = scope_plans(block, session, target)
+        scopes = {}
+        for scope in ("pane", "session", "rex"):
+            plan = plans[scope]
+            scopes[scope] = dict(rows=panel_rows(plan), stamp=plan["stamp"])
+        return dict(key=key, plans=scopes, notes=plans["rex"]["notes"])
+    if request.get("key") != key:
+        raise Problem("The destination login changed. Open the picker again.")
+    if op == "verify":
+        return {"verified": True}
+    if op == "split":
+        return {"launch": [target], "launcher": pid}
+    if op != "switch" or request["scope"] not in ("pane", "session", "rex"):
+        raise Problem("Unknown account action.")
+    scope = request["scope"]
+    plan = preview(scope, block, target)
+    if foreground(session, block) != int(pid):
+        raise Problem("The original pane changed. Open the picker again.")
+    plan["expected_key"] = key
+    job = start_batch(plan, request["stamp"])
+    remember_scope("codex" if codex(target) else "claude", scope)
+    return dict(rows=panel_rows(job))
+
+
+def panel_profiles():
+    # Keep email addresses, session metadata and credentials on the host.
+    return [dict(name=name, **usage(name)) for name in names() + codex_names()]
+
+
+def viewer(data):
+    route, request = data["route"], data["request"]
+    if request["op"] == "open":
+        panel = HOME / ".config/claude-switch/AgentPanel"
+        if not panel.is_file() or not os.access(panel, os.X_OK):
+            return {"legacy": True}
+        route["host"] = json.loads(rex("-S", route["server"], "api", "call", "server.status"))["host_id"]
+        try:
+            return dict(panel_call(route, request), host=route["host"])
+        except Problem as error:
+            if "Unknown account action." in str(error):
+                return {"legacy": True}
+            raise
+    if request["op"] == "connected":
+        verified = panel_call(route, dict(request, op="verify"))
+        target = request["target"]
+        if not verified.get("verified") or profile_key(target) != request["key"]:
+            raise Problem("The accounts changed. Check both logins and reopen the picker.")
+        plan = connected_preview(target)
+        if plan["key"] != request["key"] or not any(p["host"] == route["host"] for p in plan["peers"]):
+            if request.get("stamp"):
+                raise Problem("The selected host changed. Preview the group again.")
+            return dict(rows=[], notes=plan["notes"] + ["No matching chats on the selected host."])
+        if request.get("stamp"):
+            job = start_batch(plan, request["stamp"])
+            remember_scope("codex" if codex(target) else "claude", "connected")
+            return group_status(token=job["token"])
+        return dict(rows=plan["rows"], stamp=plan["stamp"], notes=plan["notes"])
+    result = panel_call(route, request)
+    if request["op"] == "options" and "key" in result:
+        result["matched"] = False
+        with contextlib.suppress(*UNAVAILABLE):
+            result["matched"] = result["key"] == profile_key(request["target"])
+    return result
+
+
 def host_request(request):
     # Only a host's own launcher can inspect or change its managed Rex chats.
     op = request["op"]
     if request["host"] != json.loads(rex("api", "call", "server.status"))["host_id"]:
         raise Problem("Different Rex host. Preview again.")
+    if op == "inventory":
+        return {"accounts": identities()}
     if op in ("status", "cancel"):
         if not request.get("token"):
             raise Problem("Missing switch ID.")
@@ -1630,13 +1835,12 @@ def host_request(request):
             raise Problem("Different login for this profile. Check /status.")
         plan = preview("rex", None, name)
         if op == "start":
+            plan["expected_key"] = request["key"]
             plan = start_batch(plan, request["stamp"])
     else:
         raise Problem("Unknown host operation.")
     # Session titles, chat IDs, paths and process IDs stay on the originating Mac.
-    rows = [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"])
-            for row in plan["rows"]]
-    return dict(rows=rows, stamp=plan["stamp"], token=plan.get("token"), notes=plan.get("notes", []))
+    return dict(rows=panel_rows(plan), stamp=plan["stamp"], token=plan.get("token"), notes=plan.get("notes", []))
 
 
 def peer_request(peer, op, **params):
@@ -1733,7 +1937,7 @@ def verify_location(row):
             raise Problem("Pane changed.")
 
 
-def advance(row, target, cancel=False):
+def advance(row, target, cancel=False, expected_key=None):
     launcher, channel = row["launcher"], row["channel"]
     try:
         state = contact(launcher, channel, [], timeout=1)
@@ -1757,6 +1961,9 @@ def advance(row, target, cancel=False):
         return "requested" if time.time() < row["check_until"] else "unconfirmed · check pane"
     if state.get("queued"):
         return "skipped · another switch queued"
+    if expected_key and (codex(target) or (state.get("idle") and row["status"] == "idle")):
+        if profile_key(target) != expected_key:
+            return "skipped · destination login changed"
     if codex(target):
         verify_location(row)
         contact(launcher, channel, ["next", str(row["child"]), target])
@@ -1794,7 +2001,7 @@ def has_pending(job):
 
 def update_row(job, row, cancel=False):
     try:
-        row["status"] = advance(row, job["target"], cancel)
+        row["status"] = advance(row, job["target"], cancel, job.get("expected_key"))
     except Problem as error:
         row["status"] = "skipped · " + clean(str(error))
     except UNAVAILABLE:
@@ -1850,7 +2057,7 @@ def start_batch(plan, stamp):
     peers = plan.get("peers", [])
     if peers:
         key = plan["key"]
-        plan = dict(plan["local"], scope="connected", peers=peers, notes=plan["notes"])
+        plan = dict(plan["local"], scope="connected", peers=peers, notes=plan["notes"], expected_key=key)
     with batch_lock() as old:
         if old and any(p.get("pending") for p in old.get("peers", [])) and time.time() < old["until"]:
             raise Problem("Check cs --status or cs --cancel for the previous connected switch first.")
@@ -2048,6 +2255,24 @@ def main(args):
         for name in names() + codex_names():
             warning = f"  ·  Same login as {duplicates[name]}" if name in duplicates else ""
             print(name if codex(name) else f"{name}   {label(name)}{warning}")
+    elif args == ["--check"]:
+        rows = compare_macs()
+        if not rows:
+            print("No other Rex hosts configured. You can switch accounts here.")
+        for row in rows:
+            print(row["host"], row["name"], "·", row["detail"])
+    elif args == ["_compare"]:
+        print(json.dumps(compare_macs(json.load(sys.stdin))))
+    elif args == ["_view"]:
+        try:
+            print(json.dumps(viewer(json.load(sys.stdin))))
+        except UNAVAILABLE as error:
+            print(json.dumps({"error": host_error(error)}))
+    elif args[:1] == ["_panel"] and len(args) == 3:
+        try:
+            print(json.dumps(panel_request(json.load(sys.stdin), *args[1:])))
+        except UNAVAILABLE as error:
+            print(json.dumps({"error": host_error(error)}))
     elif args == ["_host"]:
         try:
             print(json.dumps(host_request(json.load(sys.stdin))))

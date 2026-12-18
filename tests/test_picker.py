@@ -35,6 +35,96 @@ class PickerTests(unittest.TestCase):
             self.cli["remote"]([str(pid), "test-pane"])
         return json.loads(output.getvalue()).get("profile")
 
+    def test_account_comparison_unions_profiles_and_keeps_the_provider(self):
+        local = {"work": {"key": "shared"}, "codex:work": {"key": "codex"}, "default": {"key": "a"},
+                 "personal": {"key": "shared"}, "third": {"issue": "Signed out"}}
+        remote = {"work": {"key": "shared"}, "default": {"key": "b"}, "third": {"key": "other"},
+                  "codex:personal": {"key": "shared"}, "unknown": {"issue": "Couldn’t verify login"}}
+        rows = {r["name"]: r for r in self.cli["compare_accounts"](local, remote, "Mini")}
+        self.assertEqual([k for k, r in rows.items() if r["match"]], ["work"])
+        self.assertIn("Mini · Missing · cs add codex:work", rows["codex:work"]["detail"])
+        self.assertIn("This Mac · Missing", rows["codex:personal"]["detail"])
+        self.assertIn("Different logins", rows["default"]["detail"])
+        self.assertIn("This Mac · Signed out", rows["third"]["detail"])
+        self.assertIn("Couldn’t verify", rows["unknown"]["detail"])
+        self.assertFalse(self.cli["compare_accounts"]({"x": {}}, {"x": {}}, "Mini")[0]["match"])
+
+    def test_inventory_does_not_export_email_or_treat_failures_as_matches(self):
+        cli = self.cli["identities"].__globals__
+        def check(name, link):
+            if name == "work":
+                raise cli["SignedOut"]("signed out")
+            return dict(email="Private@example.org")
+        with patch.dict(cli, check_login=check, codex_usage=lambda *a, **kw: None):
+            inventory = cli["identities"]()
+        self.assertNotIn("example.org", json.dumps(inventory))
+        self.assertEqual(len(inventory["default"]["key"]), 64)
+        self.assertEqual(inventory["work"]["issue"], "Signed out")
+        self.assertNotIn("key", inventory["codex:default"])
+
+    def test_panel_host_rechecks_selection_and_exports_no_chat_or_path(self):
+        cli = self.cli["panel_request"].__globals__
+        pid = 123
+        def rex(*args):
+            if args[0] == "hosts":
+                return '{"hosts":[]}'
+            if args[0] == "api":
+                return '{"host_id":"mini"}'
+            self.assertEqual(args, ("block", "call", "-s", "s", "-b", "b", "process"))
+            return json.dumps({"foreground": dict(pid=pid, cwd="/private/work")})
+        live = dict(profile="default", id="secret sid", pid=80, can_queue=True, idle=True)
+        row = dict(channel="b", launcher=pid, source="default", child=80, session="s", window="w",
+                   chat="secret sid", place="private project", status="idle")
+        def panel(op, **extra):
+            return cli["panel_request"](dict(op=op, host="mini", **extra), "s", "b")
+        def start(plan, stamp):
+            calls.append(stamp)
+            return plan
+        calls = []
+        with patch.dict(cli, rex=rex, windows=lambda s: [("w", "name", ["b"])],
+                        inspect_pane=lambda *args: live, profile_key=lambda name: "valid",
+                        terminals=lambda *a: [(row, live)], start_batch=start, remember_scope=lambda *a: None):
+            state = panel("open")
+            params = dict(anchor=state["anchor"], target="work")
+            options = panel("options", **params)
+            for value in ("secret sid", "/private/work", "private project"):
+                self.assertNotIn(value, json.dumps([state, options]))
+            stamp = options["plans"]["pane"]["stamp"]
+            with self.assertRaises(cli["Problem"]):
+                panel("switch", **params, scope="pane", key="other", stamp=stamp)
+            pid = 234
+            with self.assertRaises(cli["Problem"]):
+                panel("switch", **params, scope="pane", key="valid", stamp=stamp)
+            pid = 123
+            with self.assertRaises(cli["Problem"]):
+                panel("switch", **params, scope="all", key="valid", stamp=stamp)
+            self.assertFalse(calls)
+            panel("switch", **params, scope="pane", key="valid", stamp=stamp)
+            self.assertEqual(calls, [stamp])
+
+    def test_remote_viewer_can_switch_one_host_without_a_local_match(self):
+        cli = self.cli["viewer"].__globals__
+        data = dict(route=dict(host="mini"), request=dict(op="options", target="work"))
+        with patch.dict(cli, panel_call=lambda *a: {"key": "remote", "verified": True},
+                        profile_key=lambda n: "local"):
+            self.assertFalse(cli["viewer"](data)["matched"])
+            data["request"].update(op="connected", key="remote")
+            with self.assertRaises(cli["Problem"]):
+                cli["viewer"](data)
+            data["request"].update(op="switch", scope="pane")
+            self.assertTrue(cli["viewer"](data)["verified"])
+
+    def test_waiting_switch_rechecks_identity_before_sending(self):
+        cli = self.cli["advance"].__globals__
+        for target in ("work", "codex:work"):
+            row = dict(launcher=1, channel="b", source="default", chat="sid", child=22, status="idle")
+            def contact(pid, block, selection, timeout):
+                self.assertEqual(selection, [])
+                return dict(profile="default", id="sid", pid=22, idle=True)
+            with patch.dict(cli, profile_key=lambda _: "different", contact=contact):
+                self.assertEqual(cli["advance"](row, target, expected_key="approved"),
+                                 "skipped · destination login changed")
+
     def test_handoff_uses_only_this_claude_exchange_and_git_status(self):
         cwd = self.default.parent / "demo"
         cwd.mkdir()
