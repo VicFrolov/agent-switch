@@ -1650,9 +1650,15 @@ def compare_accounts(local, remote, label):
     for name in sorted(local.keys() | remote.keys()):
         left, right = local.get(name), remote.get(name)
         issues = []
-        for mac, item in (("This Mac", left), (label, right)):
+        for mac, table, item, other in (("This Mac", local, left, right), (label, remote, right, left)):
             if not item:
-                issues.append(f"{mac} · Missing · cs add {name}")
+                key = (other or {}).get("key")
+                aliases = [n for n, entry in table.items()
+                           if key and entry.get("key") == key and codex(n) == codex(name)]
+                if aliases:
+                    issues.append(f"{mac} · Missing nickname · Same login as {', '.join(aliases)}")
+                else:
+                    issues.append(f"{mac} · Missing · cs add {name}")
             elif not item.get("key"):
                 issues.append(f"{mac} · {item.get('issue', 'Unverified')} · cs login {name}")
         if not issues and left["key"] != right["key"]:
@@ -1682,9 +1688,8 @@ def compare_macs(route=None):
                     peer["host"] = json.loads(rex("-S", label, "api", "call", "server.status"))["host_id"]
                     accounts = peer_request(peer, "inventory")
                 rows.extend(compare_accounts(local.result(), accounts["accounts"], label))
-            except UNAVAILABLE:
-                rows.append(dict(host=label, name="", match=False,
-                                 detail="Can’t check this Mac. Check the connection and update Agent Switch on both Macs."))
+            except UNAVAILABLE as error:
+                rows.append(dict(host=label, name="", match=False, detail=host_error(error)))
     return rows
 
 
@@ -1899,6 +1904,8 @@ def connected_preview(target):
 
 
 def host_error(error):
+    if 'no action named "agent_accounts_host"' in str(error):
+        return "Agent Switch is not installed there. Run ./install.sh on that Mac."
     if isinstance(error, Problem) and not str(error).startswith("Could not reach"):
         return clean(str(error))
     return "Unreachable or incompatible. Check cs --version on both Macs."
@@ -2260,7 +2267,9 @@ def main(args):
         if not rows:
             print("No other Rex hosts configured. You can switch accounts here.")
         for row in rows:
-            print(row["host"], row["name"], "·", row["detail"])
+            name = row["name"]
+            account = "Codex · " + name[6:] if codex(name) else "Claude · " + name
+            print(" · ".join([row["host"], *([account] if name else []), row["detail"]]))
     elif args == ["_compare"]:
         print(json.dumps(compare_macs(json.load(sys.stdin))))
     elif args == ["_view"]:

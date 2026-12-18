@@ -35,6 +35,15 @@ class PickerTests(unittest.TestCase):
             self.cli["remote"]([str(pid), "test-pane"])
         return json.loads(output.getvalue()).get("profile")
 
+    def test_mac_check_preserves_missing_install_message(self):
+        cli = self.cli["compare_macs"].__globals__
+        def missing(route, request):
+            raise cli["Problem"]('Could not reach host: no action named "agent_accounts_host"')
+        with patch.dict(cli, panel_call=missing, identities=lambda: {}):
+            result = cli["compare_macs"]({"server": "Mini", "host": "mini"})
+        self.assertFalse(result[0]["match"])
+        self.assertIn("not installed", result[0]["detail"])
+
     def test_account_comparison_unions_profiles_and_keeps_the_provider(self):
         local = {"work": {"key": "shared"}, "codex:work": {"key": "codex"}, "default": {"key": "a"},
                  "personal": {"key": "shared"}, "third": {"issue": "Signed out"}}
@@ -44,6 +53,9 @@ class PickerTests(unittest.TestCase):
         self.assertEqual([k for k, r in rows.items() if r["match"]], ["work"])
         self.assertIn("Mini · Missing · cs add codex:work", rows["codex:work"]["detail"])
         self.assertIn("This Mac · Missing", rows["codex:personal"]["detail"])
+        self.assertIn("Same login as work", rows["personal"]["detail"])
+        self.assertNotIn("cs add", rows["personal"]["detail"])
+        self.assertIn("cs add codex:personal", rows["codex:personal"]["detail"])
         self.assertIn("Different logins", rows["default"]["detail"])
         self.assertIn("This Mac · Signed out", rows["third"]["detail"])
         self.assertIn("Couldn’t verify", rows["unknown"]["detail"])

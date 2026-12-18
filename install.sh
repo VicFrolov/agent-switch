@@ -52,6 +52,9 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "c0e43e26e52fdcda2fcde7e83244978b89e0551cfdef40c0d937191dae98d3bf",
+        "10ac3f2c1b43e9f685da1cf29c6a4dda195562d52660b981b99d7182481b4894",
+        "664e212de07d67ef549c4018a173076ffbb7a36f00efb55293146303af71e9fe",
         "a740c8fcf6712d75d6b1ec006c8975a15e19ca7bd0060df1488ab92458bc6bdc",
         "eaa39e63a6464b5ac5aa32ef18c3e124d606f98239200154039cf4621883a115",
         "a9f178fed816af0889eda2f1590ccf676e0858f46017f3cc4de9cf79a803414e",
@@ -190,7 +193,7 @@ def plan_panel():
     ).returncode == 0:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / panel.name
-            build = subprocess.run(["xcrun", "swiftc", str(source), "-o", str(output)], capture_output=True)
+            build = subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", str(source), "-o", str(output)], capture_output=True)
             if build.returncode == 0:
                 binary = output.read_bytes()
                 plan(panel, binary, 0o700)
