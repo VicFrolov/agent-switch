@@ -19,7 +19,7 @@ struct Choice: Decodable, Identifiable {
 struct Question: Decodable {
     let title: String
     let version, hostVersion, launcherVersion: String?
-    let managed, selectable, autoUpdate: Bool?
+    let managed, selectable, autoUpdate, copyChats: Bool?
     let placeholder, problem: String?
     let hint, selectedID, draft: String?
     let items: [Choice]
@@ -740,7 +740,7 @@ struct PaneReview: View {
             HStack {
                 Spacer()
                 Button("Cancel") { finish() }.keyboardShortcut(.cancelAction)
-                Button("Switch \(selected.count) " + (selected.count == 1 ? "chat" : "chats") + "   ⌘↩") {
+                Button((question.copyChats == true ? "Copy & switch " : "Switch ") + "\(selected.count) " + (selected.count == 1 ? "chat" : "chats") + "   ⌘↩") {
                     if !selected.isEmpty { finish("yes", selected: selected.sorted()) }
                 }.buttonStyle(.borderedProminent).disabled(selected.isEmpty).keyboardShortcut(.return, modifiers: .command)
             }.controlSize(.large)

@@ -14,7 +14,7 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 
 | Where | Example choices |
 | --- | --- |
-| Here | **Switch just this chat** for Claude or **Switch just this pane** for Codex |
+| Here | **Copy this chat & switch** for Claude or **Switch just this pane** for Codex |
 | One Rex session | **Review 2 chats in this session** |
 | All local Rex sessions | **Review 3 chats on this Mac** |
 | [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile nickname and email on each Mac |
@@ -23,17 +23,11 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 
 **Claude** resumes saved chats when idle. Save drafts first. Reopen **⌘⇧A** to check **Active here** and any pending switch. On a blank prompt, **Start fresh in this pane** switches before your first message. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
 
-## Skip repeated Claude prompts
+## One confirmation for Claude
 
-If Claude asks to copy the session in every pane, choose **Don’t ask again** when offered. To skip the account dialog in **all new zsh panes** on [Claude Code 2.1.339+](https://github.com/anthropics/claude-code/releases/tag/v2.1.339), add this line to `~/.zshrc` on each Mac.
+Choose **Copy & switch** once for the selected chats. Claude opens each saved conversation under the new account and keeps the original. No shell setting is needed. [How it works and when Claude can still ask](docs/guide.md#claude-account-prompts)
 
-```sh
-export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
-```
-
-Open new panes or restart Claude from a shell that has loaded the setting. Existing chats keep their original environment. Agent Switch still asks you to confirm group switches.
-
-**Use only with trusted accounts.** Claude profiles share local history, settings and tools. This setting also affects Claude outside Agent Switch. The destination account can see the chat and files Claude read. [Limit it to one session or undo it](docs/guide.md#claude-account-prompts).
+**Use trusted accounts.** The destination can see the chat and files Claude read. Claude profiles also share local history, settings and tools.
 
 ## Terminal commands
 

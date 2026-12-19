@@ -24,7 +24,8 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.1"
+VERSION = "0.11.2"
+ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -120,6 +121,7 @@ def codex_env(name):
     if name not in codex_names():
         raise Problem(f"Unknown profile. Run cs add {name} first.")
     env = dict(os.environ, CODEX_HOME=str(codex_home(name)))
+    env.pop(ACCOUNT_DIALOG, None)
     if shutil.which("codex"):
         return env
     # Rex background actions can lack the shell's Node and Codex directories.
@@ -228,6 +230,7 @@ def environment(name, *, link=True):
         raise Problem(f"Unknown profile. Run cs add {name} first.")
     env = os.environ.copy()
     env.pop("CLAUDE_CONFIG_DIR", None)
+    env.pop(ACCOUNT_DIALOG, None)
     if any(env.get(key) for key in PROVIDER_ENV):
         raise Problem("A provider environment variable overrides the account. Use a clean shell.")
     if name != "default":
@@ -392,15 +395,15 @@ def handoff():
     if not Path(item["cwd"]).samefile(Path.cwd()):
         raise Problem("Return to the original working directory before running cs resume.")
     target = item["target"]
-    check_login(target)
+    key = account_key(check_login(target).get("email"))
     args = resume_args(sid)
     if not args:
         raise Problem("No transcript was saved. Use cs to start a new conversation.")
-    print(f"Resume {sid} on {target}? This shares the chat with that account.")
+    print(f"Copy this chat from {item.get('source', 'default')} to {target}, including files Claude read?")
     if input("Continue [y/N] ").lower() != "y":
         return
     path.unlink()
-    return run(target, args, [])
+    return run(target, args, [], copy_key=key)
 
 
 @contextlib.contextmanager
@@ -1279,7 +1282,7 @@ def open_panes():
     print(json.dumps(matches))
 
 
-def request(server, name, pid, queued):
+def request(server, name, pid, queued, copied_from):
     conn, _ = server.accept()
     with conn:
         conn.settimeout(1)
@@ -1308,25 +1311,33 @@ def request(server, name, pid, queued):
             elif selection:
                 if codex(name):
                     raise Problem("Exit Codex before changing agents.")
+                expected = None
                 fresh = selection[0] == "fresh"
                 if fresh:
                     selection = selection[1:]
+                elif len(selection) == 5 and selection[0] == "copy":
+                    _, expected, *selection = selection
                 expected_pid, sid, target = selection
                 if str(pid) != expected_pid or current["id"] != sid:
                     raise Problem("Claude changed sessions. Choose again.")
                 if queued:
                     raise Problem("Cancel the queued switch first.")
-                prepare(name, pid, current, target, fresh=fresh)
+                key = prepare(name, pid, current, target, fresh=fresh)
+                if expected and key != expected:
+                    raise Problem("Destination login changed. Review the switch again.")
             current["can_queue"] = True
             if not codex(name):
                 current["canStartFresh"] = True
+                current["canCopyChat"] = True
+                if copied_from:
+                    current["copiedFrom"] = copied_from
             current["launcherVersion"] = VERSION
             if pending_choice:
                 current["queued"] = pending_choice[0]
             conn.sendall(json.dumps(current).encode())
             queued[:] = pending_choice
             if target:
-                return target, "" if fresh else current["id"]
+                return target, "" if fresh else current["id"], expected
         except (Problem, ValueError, TypeError, OSError) as error:
             with contextlib.suppress(OSError):
                 conn.sendall(json.dumps({"error": str(error)}).encode())
@@ -1337,11 +1348,15 @@ def prepare(name, pid, current, target, *, fresh=False):
         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
     if target == name:
         raise Problem("This account is already active.")
-    check_login(target)
+    key = account_key(check_login(target).get("email"))
+    expected = account_key(claude_email(target))
+    if expected and expected != key:
+        raise Problem("Destination login changed. Check cs list and try again.")
     if fresh and resume_args(current["id"]):
         raise Problem("The chat now has messages. Review it again before switching.")
     if snapshot(name, pid) != current:
         raise Problem("Claude changed state. Wait for the prompt and try again.")
+    return key if not fresh else None
 
 
 def choose(active=None, *, hosted=False):
@@ -1359,7 +1374,7 @@ def choose(active=None, *, hosted=False):
         print(f"  {i}   {title}   {detail}")
     print("\n  +   Add Claude account     Run cs add codex:NAME to add Codex")
     if active and not codex(active):
-        print("\n  Claude may ask to copy this chat and file contents. Unsent text is lost.")
+        print("\n  Switching Claude accounts copies this chat and files Claude read. Unsent text is lost.")
     while True:
         value = input("\n  Choose a number, + or Enter to cancel › ").strip()
         if not value:
@@ -1404,7 +1419,7 @@ def menu(master, saved):
         send(master, b"\x0c")
 
 
-def interact(server, name, pid, master, saved):
+def interact(server, name, pid, master, saved, copied_from):
     target = None
     queued = []
     while True:
@@ -1412,7 +1427,7 @@ def interact(server, name, pid, master, saved):
         if master in ready:
             data = os.read(master, 65536)
             if not data:
-                return (queued[0], None) if queued else target
+                return (queued[0], None, None) if queued else target
             send(1, data)
         if 0 in ready:
             data = os.read(0, 65536)
@@ -1431,10 +1446,11 @@ def interact(server, name, pid, master, saved):
                         if queued:
                             input(f"  Press Enter, then /exit to start {choice} here. No chat is copied. ")
                     elif choice:
-                        prepare(name, pid, current, choice)
-                        target = (choice, current["id"])
+                        if input(f"  Copy this chat and files Claude read from {name} to {choice}? [y/N] ").strip().lower() == "y":
+                            key = prepare(name, pid, current, choice)
+                            target = (choice, current["id"], key)
         if not target and server in ready:
-            target = request(server, name, pid, queued)
+            target = request(server, name, pid, queued, copied_from)
         if target:
             # Only signal our own unreaped child. Never type a shell command into a pane.
             os.kill(pid, signal.SIGTERM)
@@ -1445,23 +1461,46 @@ def interact(server, name, pid, master, saved):
                 send(1, data)
 
 
-def run(name, args, keep):
+def restart_copy_key(name, args):
+    # An older Rex launcher execs the installed version between children. Match only its in-flight receipt.
+    if not BLOCK or len(args) < 2 or args[0] != "--resume" or not BATCH.is_file():
+        return
+    with batch_lock() as job:
+        if not job or job.get("target") != name or not job.get("expected_key"):
+            return
+        for row in job["rows"]:
+            if (row["launcher"] == os.getpid() and row["channel"] == BLOCK and row["chat"] == args[1]
+                    and row["status"] == "requested" and not row.get("fresh") and row["check_until"] > time.time()):
+                return job["expected_key"]
+
+
+def run(name, args, keep, *, copy_key=None):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("Open an interactive terminal to start an agent.")
     installed = HOME / ".local/bin/claude-switch"
     original = installed.stat() if BLOCK and installed.is_file() and installed.resolve() == Path(__file__).resolve() else None
+    if original and not copy_key and not codex(name):
+        copy_key = restart_copy_key(name, args)
     with control() as server:
         while True:
             # Only refresh the launcher between agents, after the previous child has exited.
             if original and installed.is_file() and not os.path.samestat(original, installed.stat()):
                 os.execv(installed, [str(installed), name, *args])
+            copied_from = None
             if codex(name):
                 env = codex_env(name)
                 title = label(name)
             else:
-                if name != "default":
-                    check_login(name)
+                copying = copy_key and args[:1] == ["--resume"]
+                if name != "default" or copying:
+                    login = check_login(name)
                 env = environment(name)
+                if copying:
+                    if account_key(login.get("email")) != copy_key:
+                        raise Problem("Destination login changed. The saved chat was not copied.")
+                    env[ACCOUNT_DIALOG] = "1"
+                    copied_from = args[1]
+                    args = [*args, "--fork-session"]
                 title = "Claude  ·  " + name
             saved = termios.tcgetattr(0)
             print(f"{title}   |   Ctrl+\\  accounts", flush=True)
@@ -1481,7 +1520,7 @@ def run(name, args, keep):
                 try:
                     resize()
                     tty.setraw(0)
-                    switch = interact(server, name, pid, master, saved)
+                    switch = interact(server, name, pid, master, saved, copied_from)
                 finally:
                     signal.signal(signal.SIGWINCH, old)
                     termios.tcsetattr(0, termios.TCSADRAIN, saved)
@@ -1489,7 +1528,7 @@ def run(name, args, keep):
                     _, status = os.waitpid(pid, 0)
             if not switch:
                 return os.waitstatus_to_exitcode(status)
-            name, sid = switch
+            name, sid, copy_key = switch
             if sid is None:
                 # Start a separate agent only after a normal exit. Never replay the previous CLI flags.
                 if status != 0:
@@ -1669,8 +1708,17 @@ def preview(scope, anchor, target):
 def plan_for(scope, target, rows):
     rows.sort(key=lambda row: row["launcher"])
     identities = [{k: v for k, v in row.items() if k != "status"} for row in rows]
-    stamp = hashlib.sha256(json.dumps([scope, target, identities], sort_keys=True).encode()).hexdigest()
-    return {"target": target, "scope": scope, "rows": rows, "stamp": stamp}
+    key = None if codex(target) else account_key(claude_email(target))
+    review = [scope, target, identities]
+    if key:
+        review.append(key)
+    stamp = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()
+    return {"target": target, "scope": scope, "rows": rows, "stamp": stamp, "expected_key": key}
+
+
+def account_key(email):
+    if isinstance(email, str) and "@" in email:
+        return hashlib.sha256(email.strip().casefold().encode()).hexdigest()
 
 
 def profile_key(name):
@@ -1682,9 +1730,10 @@ def profile_key(name):
         email = codex_usage(name, identity=True)
     else:
         email = check_login(name, link=False).get("email")
-    if not isinstance(email, str) or "@" not in email:
+    key = account_key(email)
+    if not key:
         raise Problem(f"Could not verify the account. Run cs login {name}.")
-    return hashlib.sha256(email.strip().casefold().encode()).hexdigest()
+    return key
 
 
 def identities(accounts=None):
@@ -2073,6 +2122,8 @@ def advance(row, target, cancel=False, expected_key=None):
         if state["profile"] == target and row["status"] in ("requested", "queued"):
             if row.get("fresh") and row["chat"] != state.get("id"):
                 return "started fresh"
+            if row["chat"] and state.get("copiedFrom") == row["chat"] and state.get("id") != row["chat"]:
+                return "switched · copied chat"
             return "switched" if row["chat"] == state.get("id") else "check chat copy"
         return "skipped · chat changed"
     if row["status"] == "queued":
@@ -2111,6 +2162,8 @@ def advance(row, target, cancel=False, expected_key=None):
     selection = [str(row["child"]), row["chat"], target]
     if row.get("fresh") and state.get("canStartFresh"):
         selection.insert(0, "fresh")
+    elif saved and expected_key and state.get("canCopyChat"):
+        selection[:0] = ["copy", expected_key]
     contact(launcher, channel, selection)
     row["check_until"] = time.time() + 90
     return "requested"
@@ -2216,6 +2269,10 @@ def start_batch(plan, stamp):
     if plan["scope"] == "connected":
         key = plan["key"]
         plan = dict(plan["local"], scope="connected", peers=peers, notes=plan["notes"], expected_key=key)
+    # A closed picker no longer polls peers. Refresh the previous receipt before blocking a new switch.
+    previous = read_json(BATCH)
+    if time.time() < previous.get("until", 0) and any(p.get("pending") for p in previous.get("peers", [])):
+        group_status(token=previous["token"])
     with batch_lock() as old:
         if old and any(p.get("pending") for p in old.get("peers", [])) and time.time() < old["until"]:
             raise Problem("Check cs --status or cs --cancel for the previous connected switch first.")
@@ -2267,7 +2324,7 @@ def confirm_batch(plan, anchor, verify=None):
     if codex(plan["target"]):
         print("Each Codex pane will start a new chat after a clean /exit.")
     else:
-        print("Claude restarts when idle. Unsent text is lost. Chats and file contents may be shared.")
+        print("Copy selected histories and files Claude read to the destination when idle. Unsent text is lost.")
     if input("Switch these chats [y/N] ").strip().lower() != "y":
         return
     if verify:

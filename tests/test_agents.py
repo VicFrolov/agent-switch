@@ -1,4 +1,5 @@
 """Exercise real PTYs and control messages with two disposable agent executables."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,12 @@ codex = Path(sys.argv[0]).name == "codex"
 path = Path(os.environ["CODEX_HOME"]) if codex else Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
 if not codex:
     sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else str(uuid.uuid4())
+    if "--fork-session" in sys.argv:
+        assert os.getenv("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG") == "1"
+        assert (path / "projects/test" / (sid + ".jsonl")).is_file()
+        sid = str(uuid.uuid4())
+    else:
+        assert "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG" not in os.environ
     (path / "sessions").mkdir(exist_ok=True)
     (path / "projects/test").mkdir(exist_ok=True)
     (path / "projects/test" / (sid + ".jsonl")).write_text("{}")
@@ -153,9 +160,33 @@ else:
         self.assertFalse(any((h.home / ".local/state/claude-switch/switch.json").exists() for h in (self, remote)))
         group("connected", "test", "work", preview["stamp"])
         after = [host.wait_profile("work", 2)["id"] for host in (self, remote)]
-        self.assertEqual(before, after)
+        for index, host in enumerate((self, remote)):
+            self.assertNotEqual(before[index], after[index])
+            launch = json.loads((host.home / "launches").read_text().splitlines()[-1])
+            self.assertEqual(launch[1], ["--resume", before[index], "--fork-session"])
         self.assertNotEqual(after[0], after[1])
-        self.assertEqual([r["status"] for r in group("status")["rows"]], ["switched", "switched"])
+        self.assertEqual([r["status"] for r in group("status")["rows"]], ["switched · copied chat"] * 2)
+
+    def test_only_approved_switches_suppress_the_dialog_and_fork_the_exact_chat(self):
+        self.env["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] = "1"
+        binary = self.home / ".local/bin/claude"
+        binary.write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
+        key = hashlib.sha256(b"work@example.org").hexdigest()
+        self.launch("default", "--model", "test")
+        first = self.wait_profile("default", 1)
+        selection = [str(first["pid"]), first["id"], "work"]
+        self.assertFalse(self.query("copy", "changed", *selection, check=False))
+        self.assertEqual(first["pid"], self.query()["pid"])
+        self.query("copy", key, *selection)
+        second = self.wait_profile("work", 2)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(second["copiedFrom"], first["id"])
+        self.query(str(second["pid"]), second["id"], "default")
+        third = self.wait_profile("default", 3)
+        self.assertNotIn("copiedFrom", third)
+        launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
+        self.assertEqual(launches[1], ["--resume", first["id"], "--model", "test", "--fork-session"])
+        self.assertEqual(launches[2], ["--resume", second["id"], "--model", "test"])
 
     def test_installed_launcher_attributes_usage_to_each_profile_after_resume(self):
         installed = self.home / ".local/bin/claude-switch"
@@ -170,7 +201,7 @@ else:
     subprocess.run(["/bin/sh", "-c", settings["statusLine"]["command"]], check=True,
                    input=json.dumps(data).encode())
 """
-        binary.write_text(PROVIDER.replace("    sid = ", meter + "    sid = "))
+        binary.write_text(PROVIDER.replace("    sid = ", meter + "    sid = ", 1))
         self.launch("default")
         first = self.wait_profile("default", 1)
         self.query(str(first["pid"]), first["id"], "work")

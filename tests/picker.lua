@@ -78,7 +78,7 @@ local stub = {
       assert(argv[3] == here and argv[4] == "session")
       local row = {place = "Test", channel = here, source = "default", status = "waiting for idle", child = 9, chat = "chat"}
       if state.blank then row.status = "waiting for first save" end
-      data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
+      data = {pane = {rows = {row}, stamp = "preview", expected_key = "verified"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
       data.connected = state.connected
       if state.selected then
@@ -174,7 +174,7 @@ local function open(initial, ...)
   assert(#responses == 0)
 end
 
-local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true}
+local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true, canCopyChat = true}
 local codex = {profile = "codex:default", agent = "codex", pid = 9, can_queue = true}
 claude.duplicate = "personal"
 open(claude, "default")
@@ -184,7 +184,11 @@ assert(not command and not split)
 open(claude, "personal")
 assert(not command)
 open(claude, "personal", "pane")
-assert(command[5] == "9" and command[6] == "chat" and command[7] == "personal" and not split)
+assert(command[5] == "copy" and command[6] == "verified" and command[7] == "9" and command[8] == "chat" and command[9] == "personal" and not split)
+claude.canCopyChat = nil
+open(claude, "personal", "pane")
+assert(command[3] == "pane" and command[6] == "preview")
+claude.canCopyChat = true
 open(claude, "codex:default")
 assert(#questions[2].items == 2 and questions[2].items[1].id == "split")
 assert(questions[2].items[2].subtitle:find("stays with Claude"))
@@ -207,10 +211,11 @@ codex.queued = "personal"
 open(codex, "!")
 assert(command[7] == "codex:default")
 open(claude, "personal", "session", "back")
-assert(questions[2].items[1].title == "Switch just this chat")
+assert(questions[2].items[1].title == "Copy this chat & switch")
+assert(questions[2].items[1].subtitle:find("From default to personal"))
 assert(questions[2].items[2].title == "Review 2 chats in this session")
 assert(questions[2].items[3].title == "Review 3 chats on this Mac")
-assert(questions[3].items[1].title == "Back to choices" and questions[3].items[2].title == "Switch 2 chats")
+assert(questions[3].items[1].title == "Back to choices" and questions[3].items[2].title == "Copy & switch 2 chats")
 assert(questions[4].items[1].id == "session")
 assert(not command and not split and not paste)
 open(claude, "personal", "session", "yes")
@@ -254,7 +259,7 @@ claude.onlySession = true
 open(claude, "personal", "session", "")
 assert(questions[2].selectedID == "session" and #questions[2].items == 2)
 assert(questions[2].items[2].title == "Review 2 chats on this Mac")
-assert(questions[3].review and questions[3].confirm == "Switch 2 chats")
+assert(questions[3].review and questions[3].copyChats and questions[3].confirm == "Copy & switch 2 chats")
 assert(questions[3].hint:find("Save drafts") and #questions[3].items == 2)
 assert(questions[3].items[1].subtitle:find("This chat"))
 assert(not command and not split and scopes.claude == "session")
@@ -296,7 +301,7 @@ for _, row in ipairs(questions[2].items) do assert(row.id ~= "handoff") end
 claude.connected = true
 open(claude, "personal", "connected", "back")
 assert(not command and not split and questions[3].items[1].title:find("Offline"))
-assert(questions[3].review and questions[3].confirm == "Switch 1 chat")
+assert(questions[3].review and questions[3].confirm == "Copy & switch 1 chat")
 assert(questions[4].selectedID == "connected" and scopes.claude == "session")
 claude.noPeers = true
 open(claude, "personal", "connected", "back")

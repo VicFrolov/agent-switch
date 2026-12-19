@@ -196,6 +196,42 @@ class PickerTests(unittest.TestCase):
                 self.assertEqual(cli["advance"](row, target, expected_key="approved"),
                                  "skipped · destination login changed")
 
+    def test_reloaded_launcher_only_accepts_the_exact_pending_copy(self):
+        cli = self.cli["restart_copy_key"].__globals__
+        row = dict(channel="here", launcher=os.getpid(), chat="original", status="requested",
+                   check_until=time.time() + 60)
+        job = dict(target="work", expected_key="approved", rows=[row])
+        with patch.dict(cli, BLOCK="here"):
+            def read(name="work", args=("--resume", "original")):
+                cli["save_batch"](job)
+                return cli["restart_copy_key"](name, args)
+            self.assertEqual(read(), "approved")
+            self.assertIsNone(read("default"))
+            self.assertIsNone(read(args=("--continue",)))
+            self.assertIsNone(read(args=("--resume", "other")))
+            for change in (dict(channel="elsewhere"), dict(launcher=0), dict(check_until=0),
+                           dict(status="cancelled"), dict(status="waiting for idle"), dict(fresh=True)):
+                with patch.dict(row, **change):
+                    self.assertIsNone(read())
+            with patch.dict(job, expected_key=None):
+                self.assertIsNone(read())
+
+    def test_new_switch_rechecks_finished_remote_work_after_the_picker_closed(self):
+        cli = self.cli["start_batch"].__globals__
+        previous = dict(target="work", token="last", until=time.time() + 60, rows=[],
+                        peers=[dict(label="Mini", pending=True, token="remote")])
+        cli["save_batch"](previous)
+        plan = cli["plan_for"]("pane", "work", [dict(chat="original", launcher=1, status="idle")])
+        def status(peer, op, token):
+            self.assertEqual((op, token), ("status", "remote"))
+            return dict(rows=[dict(place="remote pane", status=outcome)])
+        with patch.dict(cli, peer_request=status), patch("subprocess.Popen"):
+            outcome = "waiting for idle"
+            with self.assertRaisesRegex(cli["Problem"], "previous connected"):
+                cli["start_batch"](plan, plan["stamp"])
+            outcome = "switched · copied chat"
+            self.assertNotEqual(cli["start_batch"](plan, plan["stamp"])["token"], "last")
+
     def test_handoff_uses_only_this_claude_exchange_and_git_status(self):
         cwd = self.default.parent / "demo"
         cwd.mkdir()

@@ -144,10 +144,13 @@ local function verify(id, proc)
   if not live or live.pid ~= proc.pid or live.cwd ~= proc.cwd then error("The pane changed. Choose again.", 0) end
 end
 
-local function switch_claude(id, proc, state, choice, fresh)
+local function switch_claude(id, proc, state, choice, fresh, key)
   if not state.idle then error("Claude is busy. Wait for the prompt and try again.", 0) end
   local selection = {tostring(state.pid), state.id, choice}
   if fresh and state.canStartFresh then table.insert(selection, 1, "fresh") end
+  if not fresh and key and state.canCopyChat then
+    selection = {"copy", key, tostring(state.pid), state.id, choice}
+  end
   local result = accounts(id, proc, unpack(selection))
   if result.unmanaged then
     pick{
@@ -211,6 +214,13 @@ local function chat_count(n)
   return n .. (n == 1 and " chat" or " chats")
 end
 
+local function review_problems(job)
+  if job.notes and #job.notes > 0 then return progress(job) end
+  for _, row in ipairs(job.rows) do
+    if row.status:match("^skipped") or row.status:match("^unconfirmed") then return progress(job) end
+  end
+end
+
 local function review(plan, name, note, ask, anchor)
   local available = #plan.rows > 0 and plan.available ~= false
   local selectable = native and available and type(plan.rows[1].pick) == "string"
@@ -221,10 +231,11 @@ local function review(plan, name, note, ask, anchor)
       end
     end
   end
+  local copy = name:sub(1, 6) ~= "codex:"
   return ask{
     title = available and ("Switch to " .. title(name)) or "No matching chats",
     items = summary(plan, anchor), review = true, selectable = selectable, hint = available and note or nil,
-    confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
+    copyChats = copy, confirm = available and ((copy and "Copy & switch " or "Switch ") .. chat_count(#plan.rows)) or nil,
   }
 end
 
@@ -257,16 +268,16 @@ local function choose_scope(id, proc, state, name, previous)
   local selected = previous or state.scopes[agent:lower()]
   local ok, plans, hint, blank
   local note = is_codex and "Each pane starts a fresh Codex chat after you type /exit."
-    or "Claude waits for idle. Save drafts first. The new account can see chat history and files."
+    or "Save drafts first. When idle, Claude copies the selected histories and files it read to this account."
   if not changing_agent then
     ok, plans = pcall(invoke, {cli, "_scopes", id, rex.session.view{}.session_id, name})
     if not same then
       if is_claude_switch then
-        local text = state.idle and "Resume this chat. Claude may copy files. Unsent text is lost." or note
+        local text = "From " .. state.profile .. " to " .. name .. " when idle. Includes files Claude read. Unsent text is lost."
         if state.unmanaged then text = "Prepare a manual switch with /exit and cs resume." end
         blank = ok and not state.unmanaged and plans.pane.rows[1] and plans.pane.rows[1].status == "waiting for first save"
         if blank then text = fresh_note(state) end
-        option("pane", blank and "Start fresh in this pane" or "Switch just this chat", text)
+        option("pane", blank and "Start fresh in this pane" or "Copy this chat & switch", text)
       elseif state.can_queue then
         option("pane", "Switch just this pane", "Type /exit when ready. A new Codex chat starts here.")
       elseif proc.name == "zsh" or proc.name == "bash" then
@@ -349,7 +360,7 @@ local function choose_scope(id, proc, state, name, previous)
     local started = invoke(argv, selected and rex.json.encode(selected) or nil)
     if action == "connected" then
       invoke({cli, "_remember", agent:lower(), action})
-      return progress(started)
+      return review_problems(started)
     end
   elseif action == "handoff" and changing_agent and native then
     verify_chat(id, proc, state)
@@ -367,15 +378,13 @@ local function choose_scope(id, proc, state, name, previous)
     local current = verify_chat(id, proc, state)
     if is_claude_switch then
       if blank and not current.idle then error("Claude is busy. Open the picker again.", 0) end
-      if not current.idle and current.can_queue then
+      if current.can_queue and (not current.idle or (not blank and not current.canCopyChat and ok)) then
         if not ok then error(plans, 0) end
         local row = plans.pane.rows[1]
         if not row or row.child ~= state.pid or row.chat ~= state.id then error("The chat changed. Choose again.", 0) end
-        local started = invoke({cli, "_group", "pane", id, name, plans.pane.stamp})
-        invoke({cli, "_remember", agent:lower(), action})
-        return progress(started)
+        invoke({cli, "_group", "pane", id, name, plans.pane.stamp})
       else
-        switch_claude(id, proc, current, name, blank)
+        switch_claude(id, proc, current, name, blank, ok and plans.pane.expected_key)
       end
     else
       accounts(id, proc, "next", tostring(state.pid), name)
@@ -560,7 +569,7 @@ local function remote_accounts(ctx)
           plan = call(request)
         end
         local note = name:sub(1, 6) == "codex:" and "Codex starts fresh after /exit."
-          or "Claude waits for idle. Save drafts first. The destination can see chat history and files."
+          or "Save drafts first. When idle, Claude copies the selected histories and files it read to this account."
         local decision, picks
         if scope == "pane" and plan.rows[1].status == "waiting for first save" then
           request.fresh = true
@@ -576,8 +585,7 @@ local function remote_accounts(ctx)
             request.selected = picks
             if picks and scope ~= "connected" then request.op = "switch_selected" end
             local started = call(request)
-            if scope == "connected" then return progress(started) end
-            if started.token and name:sub(1, 6) ~= "codex:" then return progress(started, status, ctx.server) end
+            if scope == "connected" then return review_problems(started) end
           end
           return
         end
