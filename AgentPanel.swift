@@ -16,6 +16,7 @@ struct Choice: Decodable, Identifiable {
 
 struct Question: Decodable {
     let title: String
+    let placeholder, problem: String?
     let hint, selectedID, draft: String?
     let items: [Choice]
     let accounts, refreshing, review: Bool?
@@ -702,6 +703,21 @@ let question = try JSONDecoder().decode(Question.self, from: input)
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+if question.placeholder != nil || question.problem != nil {
+    let alert = NSAlert()
+    alert.messageText = question.title
+    alert.informativeText = question.problem ?? ""
+    alert.addButton(withTitle: question.confirm ?? "Close")
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 290, height: 24))
+    if let placeholder = question.placeholder {
+        field.placeholderString = placeholder
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Cancel")
+    }
+    app.activate(ignoringOtherApps: true)
+    finish(alert.runModal() == .alertFirstButtonReturn ? field.stringValue : "")
+}
 let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
                       backing: .buffered, defer: false)
 let handler = CloseHandler()

@@ -52,6 +52,7 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "fb0d4ffc3b14f1faf3ec5ef6c354a5e26a68125dba0fb013f68a10f3e1548c99",
         "f63c23eea57743762e7f24c394c2fe59eb1c86bc928fe294ecd3c83404b9d273",
         "c0e43e26e52fdcda2fcde7e83244978b89e0551cfdef40c0d937191dae98d3bf",
         "10ac3f2c1b43e9f685da1cf29c6a4dda195562d52660b981b99d7182481b4894",
@@ -79,6 +80,7 @@ old = {
     },
     interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
     picker: {
+        "a936adf2c35953df834016e3653c414eb173a8eb03ee7368574a9e126e42ceff",
         "e7d852380d143af0f3e978da3f259debf7da52fb747ddcfd0dd3bfd9c3d430e1",
         "c44b005983323f70ba0be49c4d7a682b22e8396ca9fd8aa33330b87e09f84c70",
         "560b66c895f0b6dd4223737561da79a0fd224d5e1037404db062d6e36064b91e",

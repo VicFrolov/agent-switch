@@ -129,7 +129,10 @@ local stub = {
   },
 }
 local file = {read = function() return "/test/rex" end, close = function() end}
-setfenv(accounts, setmetatable({rex = stub, io = {open = function() return file end}}, {__index = _G}))
+local installed = false
+setfenv(accounts, setmetatable({rex = stub, io = {open = function(path)
+  if installed or not path:find("AgentPanel", 1, true) then return file end
+end}}, {__index = _G}))
 accounts()
 
 local function open(initial, ...)
@@ -137,7 +140,7 @@ local function open(initial, ...)
   state.profiles = {{name = "default", usage = "5h 70% used", duplicate = initial.duplicate}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
   questions, responses = {}, {...}
   command, focused, split, paste = nil, nil, nil, nil
-  action({block_id = here})
+  action({session_id = "session", block_id = here})
   local count = 0
   for _, row in ipairs(questions[1].items) do
     assert(row.id ~= "settings" and row.id ~= "*" and row.id ~= "+codex")
@@ -358,3 +361,22 @@ assert(table.concat(sent, ",") == "open,options,switch" and not split)
 sent, response, approved = {}, {"work", "pane", ""}, false
 action(remote)
 assert(table.concat(sent, ",") == "open,options" and not split)
+
+-- A native picker runs outside the shortcut deadline. The remote target is data for the viewer.
+installed = true
+local detached
+stub.exec = {start = function(argv, options)
+  assert(options.detach and argv[1] == "/test/rex" and argv[2] == "--autostart=false")
+  assert(argv[#argv - 2]:find("/.config/rex/accounts.lua", 1, true) and argv[#argv - 1] == "--args")
+  detached = argv
+  return {}
+end}
+action(target)
+assert(detached[6] == "-s" and detached[7] == "session" and detached[8] == "-b" and detached[9] == here)
+local localTarget = rex.json.decode(detached[#detached]).agent_switch
+assert(not localTarget.server and localTarget.block_id == here and localTarget.session_id == "session")
+action(remote)
+assert(#detached == 8)
+local remoteTarget = rex.json.decode(detached[#detached]).agent_switch
+assert(remoteTarget.server == "host" and remoteTarget.block_id == here and remoteTarget.session_id == "session")
+assert(not pcall(action, {session_id = "session"}))

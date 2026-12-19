@@ -44,6 +44,35 @@ class PickerTests(unittest.TestCase):
         self.assertFalse(result[0]["match"])
         self.assertIn("not installed", result[0]["detail"])
 
+    def test_picker_reads_pending_snapshot_without_waiting_for_the_switch_worker(self):
+        cli = self.cli["pending_group"].__globals__
+        job = dict(target="work", until=time.time() + 60, rows=[{"status": "idle"}, {"status": "switched"}])
+        with patch.dict(cli, read_json=lambda _: job, batch_status=lambda: self.fail("would take worker lock")):
+            self.assertEqual(cli["pending_group"](), dict(target="work", count=1, connected=False))
+            job["until"] = 0
+            self.assertIsNone(cli["pending_group"]())
+            job["peers"] = [{"pending": True}]
+            self.assertTrue(cli["pending_group"]()["connected"])
+
+    def test_missing_remote_profile_explains_skips_without_offering_an_alias_or_exposing_panes(self):
+        cli = self.cli["host_request"].__globals__
+        request = dict(host="mini", op="preview", target="other", key="different")
+        panes = [({"place": "private"}, dict(profile=n, can_queue=managed))
+                 for n, managed in [("default", True), ("work", True), ("codex:default", True), ("work", False)]]
+        with patch.dict(cli, rex=lambda *_: '{"host_id":"mini"}', terminals=lambda *_: panes,
+                        identities=lambda names: {"default": {"key": "same"}}):
+            response = cli["host_request"](request)
+            self.assertEqual(response["rows"], [])
+            self.assertNotIn("private", json.dumps(response))
+            self.assertIn("2 managed Claude chats", response["notes"][0])
+            self.assertIn("cs add other", response["notes"][0])
+            alias = cli["host_request"](dict(request, key="same"))
+            self.assertEqual(alias["rows"], [])
+            self.assertIn("signed in as default", alias["notes"][0])
+            self.assertNotIn("cs add", alias["notes"][0])
+            with self.assertRaisesRegex(cli["Problem"], "Profile missing"):
+                cli["host_request"](dict(request, op="start", key="same"))
+
     def test_account_comparison_unions_profiles_and_keeps_the_provider(self):
         local = {"work": {"key": "shared"}, "codex:work": {"key": "codex"}, "default": {"key": "a"},
                  "personal": {"key": "shared"}, "third": {"issue": "Signed out"}}
@@ -472,7 +501,8 @@ class PickerTests(unittest.TestCase):
             "five_hour": {"used_percentage": 36.5, "resets_at": int(time.time()) + 600},
             "seven_day": {"used_percentage": 100, "resets_at": int(time.time()) + 1200},
         }}).encode()
-        with self.cli["metered_args"]("default", ["--settings", '{"model":"example"}']) as args:
+        with patch.object(Path, "cwd", return_value=home), \
+                self.cli["metered_args"]("default", ["--settings", '{"model":"example"}']) as args:
             path = Path(args[1])
             overlay = json.loads(path.read_bytes())
             self.assertEqual(overlay["model"], "example")
