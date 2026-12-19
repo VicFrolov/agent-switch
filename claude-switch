@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
