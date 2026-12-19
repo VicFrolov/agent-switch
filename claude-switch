@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -1177,13 +1177,15 @@ def handoff_draft(state):
 
 
 def pending_group():
+    # The worker atomically replaces this file. Only an explicit status request should wait for its lock.
     latest = read_json(BATCH)
-    remote_pending = sum(1 for peer in latest.get("peers", []) if peer.get("pending"))
-    if remote_pending or (latest and any(r["status"] in PENDING + ("queued", "requested") for r in latest["rows"])):
-        job = batch_status()
-        count = sum(r["status"] in PENDING + ("queued", "requested") for r in job["rows"])
-        if count or remote_pending:
-            return dict(count=count, target=job["target"], connected=bool(remote_pending))
+    remote_pending = any(peer.get("pending") for peer in latest.get("peers", []))
+    statuses = ("queued", "requested")
+    if time.time() < latest.get("until", 0):
+        statuses += PENDING
+    count = sum(r["status"] in statuses for r in latest.get("rows", []))
+    if count or remote_pending:
+        return dict(count=count, target=latest["target"], connected=remote_pending)
 
 
 def picker(args):
@@ -1633,7 +1635,7 @@ def profile_key(name):
     return hashlib.sha256(email.strip().casefold().encode()).hexdigest()
 
 
-def identities():
+def identities(accounts=None):
     def check(name):
         try:
             return {"key": profile_key(name)}
@@ -1642,7 +1644,8 @@ def identities():
         except UNAVAILABLE:
             return {"issue": "Couldn’t verify login"}
 
-    accounts = names() + codex_names()
+    if accounts is None:
+        accounts = names() + codex_names()
     with ThreadPoolExecutor(max_workers=4) as pool:
         return dict(zip(accounts, pool.map(check, accounts)))
 
@@ -1838,6 +1841,20 @@ def host_request(request):
             raise Problem("No matching switch.")
     elif op in ("preview", "start"):
         name = request["target"]
+        if op == "preview" and name not in names() + codex_names():
+            is_codex = codex(name)
+            if is_codex:
+                codex_home(name)
+            else:
+                folder(name)
+            accounts = identities(codex_names() if is_codex else names())
+            aliases = [n for n, info in accounts.items() if info.get("key") and info["key"] == request["key"]]
+            count = sum(1 for _, state in terminals("rex", None)
+                        if state.get("can_queue") and codex(state["profile"]) == is_codex)
+            agent = "Codex" if is_codex else "Claude"
+            reason = (f"{name} is signed in as {', '.join(aliases)}. Match nicknames first." if aliases
+                      else f"Missing {name}. Run cs add {name} there.")
+            return dict(rows=[], notes=[f"{count} managed {agent} chat{'s' if count != 1 else ''} skipped · {reason}"])
         if profile_key(name) != request["key"]:
             raise Problem("Different login for this profile. Check /status.")
         plan = preview("rex", None, name)
@@ -1891,7 +1908,8 @@ def connected_preview(target):
             result = peer_request(peer, "preview", target=target, key=key)
             notes.extend(clean(label) + " · " + note for note in result["notes"])
             if not result["rows"]:
-                notes.append(clean(label) + " · No eligible chats")
+                if not result["notes"]:
+                    notes.append(clean(label) + " · No eligible chats")
                 continue
             peers.append(dict(peer, stamp=result["stamp"]))
             rows.extend(dict(row, place=clean(label) + " · " + row["place"]) for row in result["rows"])

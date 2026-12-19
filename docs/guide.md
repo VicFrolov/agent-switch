@@ -96,6 +96,8 @@ Only listed chats of the chosen agent participate. The switcher skips unmanaged 
 - **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
 - Open the pending row in **Agent Accounts…** to review progress. Run `cs --status` to see the latest group even after it finishes. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
 
+**Saw `action "claude_accounts": context deadline exceeded`?** Check `cs --status` before retrying a group switch. Earlier versions kept the native picker inside [Rex’s 30-second action limit](https://www.superlogical.com/rex/docs/customize/actions). From 0.10.2 the native panel runs separately and keeps the original pane selected for the switch. You can also preview from a shell with `cs --switch work --scope rex --preview`.
+
 ## Remote Rex sessions
 
 Install Agent Switch 0.10 or later on both Macs for the native remote picker. Connect to the remote host in Rex and open a pane there. Press **⌘⇧A**. The panel opens on the Mac you're using, with the host name at the top and that host’s accounts, usage and reset times. Token breakdowns stay local. Run **⌘U** in a local picker on the host to see its breakdown.
@@ -105,6 +107,8 @@ Install Agent Switch 0.10 or later on both Macs for the native remote picker. Co
 - **Check Macs** or `cs --check` compares saved profiles with your configured Rex hosts. A remote panel automatically compares the selected host with your Mac. Click the result to see missing profiles, different logins, sign-in problems and unreachable hosts. Use **Refresh** after signing in.
 - **Switch just this chat** and the session and host choices only affect the Mac named in the panel. Review the affected panes before confirming. Adding an account, signing in or deliberately starting another chat opens a split.
 - **Review connected Macs** uses the viewing Mac's host list. Only profiles with the same agent, nickname and verified email can participate. A gap in a different profile is fine. Check the affected panes and any skips before confirming. From a shell, preview with `cs --switch work --scope connected --preview`, then omit `--preview` and answer **y** to confirm.
+
+If the destination profile is missing, an updated host reports how many managed chats it skipped. Sign in on that host with the same nickname and email, then preview again. If the account already exists under another name, Agent Switch shows the nickname and leaves those chats alone.
 
 Agent Switch compares email hashes reported by the CLIs. Matching emails do not verify identical workspace access, plans or permissions. Rex carries profile names, usage readings, host and pane identifiers, switch requests and status. Credentials, transcripts and MCP connections stay on each Mac.
 

@@ -1,12 +1,28 @@
 local cli = os.getenv("HOME") .. "/.local/bin/claude-switch"
 local terminal = "com.superlogical.terminal"
+local panel = os.getenv("HOME") .. "/.config/claude-switch/AgentPanel"
+local driver = rex.args and rex.args.agent_switch
+
+local function rex_binary()
+  local path = assert(io.open(os.getenv("HOME") .. "/.config/claude-switch/.rex-path", "r"))
+  local binary = path:read("*l")
+  path:close()
+  return assert(binary, "Run cs update to restore the Rex path.")
+end
 
 local function process(id)
   return assert(rex.block.call(terminal, "process", {block_id = id})).foreground
 end
 
 local function invoke(argv, input)
-  local result = assert(rex.exec(argv, {timeout = (argv[2] == "_group" or argv[2] == "_view") and 180 or 15, stdin = input}))
+  local slow = argv[2] == "_group" or argv[2] == "_view" or argv[2] == "_scopes"
+  local result, err = rex.exec(argv, {timeout = slow and 180 or 15, stdin = input})
+  if not result then
+    if argv[2] == "_group" or argv[2] == "_view" then
+      error("Could not confirm the group status. Check cs --status before retrying. " .. (err or ""), 0)
+    end
+    error(err or "Could not run Agent Switch.", 0)
+  end
   if not result.ok then error(result.stderr, 0) end
   return rex.json.decode(result.stdout)
 end
@@ -18,13 +34,13 @@ end
 local native = false
 local function pick(question)
   if native then
-    local panel = os.getenv("HOME") .. "/.config/claude-switch/AgentPanel"
-    local result = rex.exec({panel}, {timeout = 300, stdin = rex.json.encode(question)})
+    local result, why = rex.exec({panel}, {timeout = 300, stdin = rex.json.encode(question)})
     if result and result.ok then
       local choice = rex.json.decode(result.stdout).id
       if choice ~= "" then return choice end
       return
     end
+    if driver then error(why or "Could not run the native panel. Try Ctrl+\\ in the chat.", 0) end
     native = false
   end
   if question.draft then error("Could not open the editor. No new chat was started.", 0) end
@@ -70,12 +86,17 @@ local function split(id, proc, ...)
   })
 end
 
+local function nickname(prompt, placeholder, confirm)
+  if driver then
+    return pick{title = prompt, placeholder = placeholder, confirm = confirm, items = {{id = "input", title = prompt}}}
+  end
+  return rex.ui.input{title = prompt, placeholder = placeholder, confirm = confirm}
+end
+
 local function add(id, proc, agent)
   local prompt = "Choose a local nickname for " .. agent
   while true do
-    local value = rex.ui.input{
-      title = prompt, placeholder = "Personal or Work Account", confirm = "Sign in in a split",
-    }
+    local value = nickname(prompt, "Personal or Work Account", "Sign in in a split")
     if not value then return end
     local checked = invoke({cli, "_nickname", agent}, value)
     if checked.name then
@@ -353,10 +374,7 @@ end
 -- A Mac runs shortcuts on the viewer. Only the session host may look up the foreground PID.
 local function on_host(ctx, op)
   if not ctx.session_id or not ctx.block_id then error("Choose a remote Rex terminal.", 0) end
-  local path = assert(io.open(os.getenv("HOME") .. "/.config/claude-switch/.rex-path", "r"))
-  local binary = path:read("*l")
-  path:close()
-  local result = assert(rex.exec({binary, "--autostart=false", "-S", ctx.server,
+  local result = assert(rex.exec({rex_binary(), "--autostart=false", "-S", ctx.server,
     "do", "agent_accounts_host", "-s", ctx.session_id, "-b", ctx.block_id, "op=" .. op, "--json"},
     {timeout = 15}))
   if not result.ok then
@@ -527,8 +545,7 @@ local function remote_accounts(ctx)
       {id = "codex", provider = "codex", title = "OpenAI Codex"},
     }}
     if agent == "claude" or agent == "codex" then
-      local value = rex.ui.input{title = "New " .. agent .. " nickname on " .. ctx.server,
-        placeholder = "Work", confirm = "Sign in in a split"}
+      local value = nickname("New " .. agent .. " nickname on " .. ctx.server, "Work", "Sign in in a split")
       if value then call{op = "add", agent = agent, nickname = value, anchor = state.anchor} end
     end
   elseif choice == "@refresh" then
@@ -569,11 +586,38 @@ local function show_accounts(ctx)
   return show_accounts(ctx)
 end
 
+if driver then
+  local ok, message = pcall(show_accounts, driver)
+  if not ok then
+    rex.exec({panel}, {timeout = 300, stdin = rex.json.encode({
+      title = "Agent Accounts", problem = tostring(message), items = {{id = "ok", title = "Close"}},
+    })})
+  end
+  return
+end
+
+local function launch(ctx)
+  if not ctx.block_id or not ctx.session_id then error("Choose a Rex terminal.", 0) end
+  local file = io.open(panel, "r")
+  if not file then return show_accounts(ctx) end
+  file:close()
+  -- The native panel can stay open longer than Rex's 30-second action limit.
+  local target = {session_id = ctx.session_id, block_id = ctx.block_id, server = ctx.server}
+  local argv = {rex_binary(), "--autostart=false", "--timeout", "10m", "do"}
+  if not ctx.server then
+    for _, arg in ipairs({"-s", ctx.session_id, "-b", ctx.block_id}) do table.insert(argv, arg) end
+  end
+  table.insert(argv, os.getenv("HOME") .. "/.config/rex/accounts.lua")
+  table.insert(argv, "--args")
+  table.insert(argv, rex.json.encode({agent_switch = target}))
+  assert(rex.exec.start(argv, {detach = true}))
+end
+
 rex.action{
   name = "claude_accounts",
   title = "Agent Accounts…",
   description = "Choose an account, then switch here or review a group of chats",
-  run = show_accounts,
+  run = launch,
 }
 rex.bind("shift+cmd+a", "claude_accounts")
 

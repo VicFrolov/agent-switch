@@ -58,7 +58,7 @@ class AgentTests(unittest.TestCase):
     def launch(self, *args):
         self.master, slave = pty.openpty()
         self.addCleanup(os.close, self.master)
-        self.agent = subprocess.Popen([sys.executable, CLI, *args], env=self.env,
+        self.agent = subprocess.Popen([sys.executable, CLI, *args], env=self.env, cwd=self.home,
                                       stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True)
         os.close(slave)
         self.addCleanup(self.agent.stderr.close)
