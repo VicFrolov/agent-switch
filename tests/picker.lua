@@ -56,6 +56,10 @@ local stub = {
         assert(found, "Missing native choice " .. answer)
       end
       data = {id = answer}
+      if question.selectable and answer == "yes" then
+        assert(question.items[2].sessionName == "Tools")
+        data.selected = state.selected
+      end
     elseif argv[2] == "_draft" then
       local source = rex.json.decode(opts.stdin)
       assert(source.cwd == "/tmp" and source.profile == state.profile and source.pid == 9)
@@ -76,6 +80,12 @@ local stub = {
       data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
       data.connected = state.connected
+      if state.selected then
+        data.rex.rows = {
+          {source = "default", place = "Pane A", pick = "a", sessionName = "App"},
+          {source = "default", place = "Pane B", pick = "b", sessionName = "Tools"},
+        }
+      end
       if state.onlySession then data.rex.rows = data.session.rows end
       if state.onlyOther then data.session.rows = data.pane.rows end
       if state.onlyPane then
@@ -87,6 +97,11 @@ local stub = {
       assert(#list == 1 and list[1].block == other and list[1].pid == 7)
       data = {[other] = "personal"}
     elseif argv[2] == "_group" then
+      if state.selected then
+        assert(argv[7] == "selected")
+        local picks = rex.json.decode(opts.stdin)
+        assert(#picks == 1 and picks[1] == "b")
+      end
       if argv[3] == "cancel" then assert(argv[4] == "group-token") end
       if argv[3] ~= "status" and argv[3] ~= "cancel" then
         assert((argv[3] == "session" or argv[3] == "rex" or argv[3] == "pane" or argv[3] == "connected") and argv[4] == here and argv[5] == "personal")
@@ -231,6 +246,12 @@ open(claude, "personal", "rex", "yes")
 assert(questions[2].selectedID == "rex" and #questions[2].items == 2)
 assert(command[3] == "rex" and command[6] == "preview" and scopes.claude == "rex")
 claude.onlySession = nil
+claude.selected = {"b"}
+open(claude, "personal", "rex", "yes")
+assert(command[7] == "selected" and questions[3].selectable)
+claude.selected = {}
+assert(not pcall(open, claude, "personal", "rex", "yes") and not command)
+claude.selected = nil
 claude.onlyOther = true
 open(claude, "personal")
 assert(#questions[2].items == 2 and questions[2].items[2].title == "Review 3 chats on this Mac")

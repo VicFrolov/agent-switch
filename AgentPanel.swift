@@ -9,6 +9,8 @@ struct Meter: Decodable {
 
 struct Choice: Decodable, Identifiable {
     let id, title: String
+    let pick, sessionKey, sessionName, machine: String?
+    let tab, pane: Int?
     let subtitle, detail, symbol, age, details, provider: String?
     let meters: [Meter]?
     let active: Bool?
@@ -16,6 +18,8 @@ struct Choice: Decodable, Identifiable {
 
 struct Question: Decodable {
     let title: String
+    let version, hostVersion, launcherVersion: String?
+    let managed, selectable, autoUpdate: Bool?
     let placeholder, problem: String?
     let hint, selectedID, draft: String?
     let items: [Choice]
@@ -24,8 +28,12 @@ struct Question: Decodable {
     let route: [String: String]?
 }
 
-func finish(_ id: String = "") -> Never {
-    FileHandle.standardOutput.write(try! JSONEncoder().encode(["id": id]))
+func finish(_ id: String = "", selected: [String]? = nil) -> Never {
+    struct Answer: Encodable {
+        let id: String
+        let selected: [String]?
+    }
+    FileHandle.standardOutput.write(try! JSONEncoder().encode(Answer(id: id, selected: selected)))
     exit(0)
 }
 
@@ -342,6 +350,10 @@ struct Panel: View {
     @State private var comparing = false
     @State private var matches: [AccountMatch]?
     @State private var showingMacs = false
+    @State private var showingVersion = false
+    @State private var autoUpdate: Bool
+    @State private var savingUpdate = false
+    @State private var updateError = false
     @State private var inspecting: Choice?
     var gaps: Int { matches?.filter { !$0.match }.count ?? 0 }
     var comparisonLabel: String {
@@ -353,6 +365,7 @@ struct Panel: View {
     var accounts: Bool { question.accounts == true }
     init(question: Question) {
         self.question = question
+        _autoUpdate = State(initialValue: question.autoUpdate == true)
         let rows = question.items.filter { question.accounts != true || !["+", "@refresh"].contains($0.id) }
         choices = rows
         _selected = State(initialValue: rows.firstIndex { $0.id == question.selectedID } ?? 0)
@@ -430,6 +443,34 @@ struct Panel: View {
                     Button { finish("+") } label: {
                         Label("Add account", systemImage: "plus.circle").font(.system(size: 13, weight: .medium))
                     }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    if let version = question.version {
+                        Button { showingVersion.toggle() } label: {
+                            Label("v" + version, systemImage: "info.circle").font(.system(size: 12))
+                        }.buttonStyle(.plain).foregroundStyle(.secondary)
+                        .popover(isPresented: $showingVersion) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Picker · \(version)").bold()
+                                if let host = question.route?["server"] {
+                                    Text("\(host) · \(question.hostVersion ?? "Unknown version")")
+                                    if question.hostVersion != version {
+                                        Text("Run cs update on each Mac to match versions.").foregroundStyle(.orange)
+                                    }
+                                } else { Text("This Mac") }
+                                if question.managed == true {
+                                    Text("Pane launcher · \(question.launcherVersion ?? "Earlier build")")
+                                    if question.launcherVersion != (question.hostVersion ?? version) {
+                                        Text("You can use this picker now. Relaunch the chat when convenient to update its launcher.")
+                                    }
+                                }
+                                Divider()
+                                Toggle("Auto-update this Mac", isOn: Binding(get: { autoUpdate }, set: saveAutoUpdate))
+                                    .toggleStyle(.switch).disabled(savingUpdate)
+                                Text("Installs newer builds from GitHub main on use, at most daily. Enable separately on other Macs.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if updateError { Text("Couldn’t save. Try cs auto-update in a shell.").foregroundStyle(.orange) }
+                            }.frame(width: 260, alignment: .leading).padding(15).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 Spacer()
                 if accounts && question.route == nil && choices[selected].provider == "claude" {
@@ -448,6 +489,7 @@ struct Panel: View {
             if accounts && question.route != nil { compare(show: false) }
             if question.refreshing == true { refresh(force: false) }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if showingVersion { return event }
                 if showingMacs {
                     if event.keyCode == 53 { showingMacs = false; return nil }
                     return event
@@ -493,6 +535,19 @@ struct Panel: View {
                     detail: "Check Rex and refresh to try again. You can still switch on one Mac.", match: false)]
                 comparing = false
                 showingMacs = show
+            }
+        }
+    }
+
+    func saveAutoUpdate(_ enabled: Bool) {
+        struct Setting: Decodable { let enabled: Bool }
+        savingUpdate = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reply: Setting? = panelRequest(["_updates", enabled ? "on" : "off"], [:])
+            DispatchQueue.main.async {
+                if let reply { autoUpdate = reply.enabled }
+                updateError = reply?.enabled != enabled
+                savingUpdate = false
             }
         }
     }
@@ -575,6 +630,120 @@ struct Panel: View {
         }.buttonStyle(.plain).onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
         }.help([item.title, item.subtitle, reading?.details ?? item.details ?? item.detail].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+struct SessionGroup: Identifiable {
+    let id, title, machine: String
+    var rows: [Choice]
+    var keys: Set<String> { Set(rows.compactMap(\.pick)) }
+}
+
+struct PaneReview: View {
+    let question: Question
+    let groups: [SessionGroup]
+    let all: Set<String>
+    @State private var selected: Set<String>
+    @State private var collapsed: Set<String> = []
+
+    init(question: Question) {
+        self.question = question
+        var groups: [SessionGroup] = []
+        for item in question.items where item.pick != nil {
+            let machine = item.machine ?? question.route?["server"] ?? "This Mac"
+            let key = machine + "/" + (item.sessionKey ?? item.id)
+            if let i = groups.firstIndex(where: { $0.id == key }) {
+                groups[i].rows.append(item)
+            } else {
+                groups.append(SessionGroup(id: key, title: item.sessionName ?? "Session", machine: machine, rows: [item]))
+            }
+        }
+        self.groups = groups
+        let keys = Set(question.items.compactMap(\.pick))
+        all = keys
+        _selected = State(initialValue: keys)
+    }
+
+    func checkbox(_ label: String, keys: Set<String>) -> some View {
+        let checked = keys.isSubset(of: selected)
+        let partial = !checked && !keys.isDisjoint(with: selected)
+        let icon = checked ? "checkmark.square.fill" : (partial ? "minus.square.fill" : "square")
+        return Button {
+            if checked { selected.subtract(keys) } else { selected.formUnion(keys) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 16)).foregroundColor(checked || partial ? .accentColor : .secondary)
+                Text(label).lineLimit(1)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(checked ? "Selected" : (partial ? "Partially selected" : "Not selected"))
+    }
+
+    func section(_ group: SessionGroup) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Button {
+                    if !collapsed.insert(group.id).inserted { collapsed.remove(group.id) }
+                } label: {
+                    Image(systemName: collapsed.contains(group.id) ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 11, weight: .bold)).frame(width: 16, height: 22)
+                }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Toggle session panes")
+                checkbox(group.title, keys: group.keys).font(.system(size: 14, weight: .semibold)).help(group.title)
+                Text(group.machine).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(selected.intersection(group.keys).count)/\(group.rows.count)").monospacedDigit().foregroundStyle(.secondary)
+                Button("Only") { selected = group.keys }
+                    .controlSize(.small).help("Select only \(group.title) on \(group.machine)")
+            }.padding(.horizontal, 11).frame(height: 40).background(.quaternary.opacity(0.5))
+            if !collapsed.contains(group.id) {
+                ForEach(group.rows.sorted { ($0.tab ?? 0, $0.pane ?? 0) < ($1.tab ?? 0, $1.pane ?? 0) }) { item in
+                    HStack(spacing: 12) {
+                        if let key = item.pick {
+                            let tab = item.tab.map { "Tab \($0)  ·  " } ?? ""
+                            let pane = item.pane.map(String.init) ?? String(item.title.suffix(6))
+                            checkbox(tab + "Pane " + pane, keys: [key]).help(item.title)
+                        }
+                        Text(item.subtitle ?? "").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(item.detail ?? "").font(.callout).foregroundStyle(.secondary)
+                    }.padding(.leading, 36).padding(.trailing, 12).frame(height: 34)
+                }
+            }
+        }.background(.background.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button { finish("back") } label: { Image(systemName: "chevron.left") }.buttonStyle(.plain)
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .accessibilityLabel("Back")
+                Text(question.title).font(.system(size: 18, weight: .semibold))
+            }
+            HStack {
+                checkbox("Select all", keys: all).fontWeight(.medium)
+                Spacer()
+                Text("\(selected.count) of \(all.count) selected").monospacedDigit().foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(spacing: 9) {
+                    ForEach(question.items.filter { $0.pick == nil }) { item in
+                        Label(item.title, systemImage: "info.circle").foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(groups) { group in section(group) }
+                }.padding(.trailing, 6)
+            }.frame(height: min(374, CGFloat(groups.count * 50 + all.count * 34 + (question.items.count - all.count) * 52)))
+            if let hint = question.hint { Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Cancel") { finish() }.keyboardShortcut(.cancelAction)
+                Button("Switch \(selected.count) " + (selected.count == 1 ? "chat" : "chats") + "   ⌘↩") {
+                    if !selected.isEmpty { finish("yes", selected: selected.sorted()) }
+                }.buttonStyle(.borderedProminent).disabled(selected.isEmpty).keyboardShortcut(.return, modifiers: .command)
+            }.controlSize(.large)
+        }.padding(20).frame(width: 650).background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -740,6 +909,8 @@ if let draft = question.draft {
     menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
     app.mainMenu = menu
     host = NSHostingView(rootView: HandoffEditor(title: question.title, hint: question.hint ?? "", text: draft))
+} else if question.review == true && question.selectable == true && question.confirm != nil {
+    host = NSHostingView(rootView: PaneReview(question: question))
 } else if question.review == true {
     host = NSHostingView(rootView: SwitchReview(question: question))
 } else {

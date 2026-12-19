@@ -19,7 +19,7 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 | All local Rex sessions | **Review 3 chats on this Mac** |
 | [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile nickname and email on each Mac |
 
-Counts reflect eligible chats. **Review** opens a preview. Check the list, then confirm with **⌘Return**.
+**Review** groups panes by Rex session and Mac. All eligible panes in that scope start checked. Click **Only** beside a session to select it alone, or adjust individual checkboxes. Confirm with **⌘Return**. [See the panel](docs/guide.md#switch-multiple-chats)
 
 **Claude** resumes saved chats when idle. Save drafts first. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
 
@@ -48,6 +48,7 @@ cs --usage           # Refresh usage
 cs --breakdown work  # Explore local Claude tokens over the last 24 hours
 cs --status          # Check a group switch
 cs update            # Update this Mac
+cs doctor            # Check the shortcut, launchers and usage age
 ```
 
 In a managed zsh shell, `claude auth login` asks which profile to update when you already have a Claude sign-in. Use **+** to add another account. [Fix a duplicate login](docs/guide.md#claude-sign-ins).
@@ -64,6 +65,6 @@ cd agent-switch
 ./install.sh
 ```
 
-Open a new shell. Update each Mac with `cs update`. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
+Open a new shell. Update each Mac with `cs update`. To opt in to [automatic updates](docs/guide.md#update) from GitHub main, click the version in the native picker or run `cs auto-update on`. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
 
 [Full guide](docs/guide.md) · [Uninstall](docs/guide.md#uninstall) · [MIT license](LICENSE)

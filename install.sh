@@ -52,6 +52,7 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "5589b5ee7846c7060fcaf5265bff67aec020a67e7901a18d9c4debd4ce13c5f8",
         "fb0d4ffc3b14f1faf3ec5ef6c354a5e26a68125dba0fb013f68a10f3e1548c99",
         "f63c23eea57743762e7f24c394c2fe59eb1c86bc928fe294ecd3c83404b9d273",
         "c0e43e26e52fdcda2fcde7e83244978b89e0551cfdef40c0d937191dae98d3bf",
@@ -80,6 +81,7 @@ old = {
     },
     interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
     picker: {
+        "7ef43a3af816a876b10583e8e101567a2a432731f8d48790d38b6b756081ec8c",
         "a936adf2c35953df834016e3653c414eb173a8eb03ee7368574a9e126e42ceff",
         "e7d852380d143af0f3e978da3f259debf7da52fb747ddcfd0dd3bfd9c3d430e1",
         "c44b005983323f70ba0be49c4d7a682b22e8396ca9fd8aa33330b87e09f84c70",
@@ -227,7 +229,11 @@ private_directory(state)
 private_directory(backups)
 if not args.uninstall:
     private_directory(interactive.parent)
+else:
+    (state / "auto-update.enabled").unlink(missing_ok=True)
 if unchanged:
+    if use_rex:
+        subprocess.run(["rex", "config", "reload"], check=True)
     sys.exit(0)
 backup = Path(tempfile.mkdtemp(prefix="install-", dir=backups))
 print(f"Backup at {backup}", flush=True)

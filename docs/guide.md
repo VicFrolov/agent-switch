@@ -27,7 +27,13 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 Run `cs update` in a shell on each Mac. It downloads the main branch from [VicFrolov/agent-switch](https://github.com/VicFrolov/agent-switch) into a temporary folder and runs the installer. Your working copy stays untouched. The installer keeps your sign-ins and switch preferences, preserves shell-only installs, and checks for edited files. Each update tries to build the native panel, so a Mac that couldn't build it before picks it up once Xcode is ready. A newer local version stays in place.
 
-For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If you already have a profile named `update`, run `cs --update`. Use `cs --version` to verify the installation. Existing chats keep their original launcher until restarted.
+For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If a saved profile uses a command name, use `cs --update`, `cs --auto-update` or `cs --doctor`.
+
+**Automatic updates are optional and off by default.** Click the version in the native picker and enable **Auto-update this Mac**, or run `cs auto-update on` in a shell. Each Mac checks independently on use, at most once every 24 hours. The switch installs newer versions from GitHub main in the background. Enable it only if you trust that repository to run its installer without further confirmation. Use `cs auto-update status` to see the last result or `cs auto-update off` to stop future checks. No scheduled service runs while Agent Switch is idle.
+
+**Different panes look out of date?** Reopen **⌘⇧A** after updating. Rex reloads the shortcut across sessions. The version button shows the viewing Mac’s picker, the remote host build and the current pane’s launcher when available. A remote chat shows that host’s accounts and cached usage. Click **Refresh** for a new reading. Run `cs doctor` in a shell on either Mac for a per-session report.
+
+You can keep Rex and your chats open. Pre-0.11 launchers need a one-time relaunch of the agent in that pane to pick up launcher changes. The current shortcut still works with compatible older launchers. From 0.11, Rex launchers pick up new code between agent launches during a switch. If a shortcut still looks stale, run `rex config reload` locally on the affected Mac.
 
 ## First switch
 
@@ -66,7 +72,9 @@ Press **⌘⇧A** and pick the destination account. **Switch just this chat** (C
 
 Check the list, then click **Switch 3 chats** or press **⌘Return** in the native panel. Use **←** to go back or **Esc** to close. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first.
 
-<img src="review-chats.png" alt="Review the three chats that will switch and the skipped pane before confirming" width="560">
+In the native picker, **Select all** starts checked for the scope you chose. Click **Only** next to a session to exclude every other session and Mac. Session checkboxes select or clear all its panes. You can also check individual panes. The confirmation count updates with your selection. If a pane changes during review, preview again. The compact and terminal pickers still confirm the full scope.
+
+<img src="review-chats.png" alt="Only the three Analytics panes on Studio are selected. The other two sessions are unchecked." width="560">
 
 A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. [Handoffs](#hand-off-between-agents) apply to one chat at a time.
 

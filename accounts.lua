@@ -36,8 +36,11 @@ local function pick(question)
   if native then
     local result, why = rex.exec({panel}, {timeout = 300, stdin = rex.json.encode(question)})
     if result and result.ok then
-      local choice = rex.json.decode(result.stdout).id
-      if choice ~= "" then return choice end
+      local reply = rex.json.decode(result.stdout)
+      if question.selectable and reply.id == "yes" and (type(reply.selected) ~= "table" or #reply.selected == 0) then
+        error("No panes selected. Update the picker and try again.", 0)
+      end
+      if reply.id ~= "" then return reply.id, reply.selected end
       return
     end
     if driver then error(why or "Could not run the native panel. Try Ctrl+\\ in the chat.", 0) end
@@ -160,7 +163,9 @@ local function summary(job, anchor)
   for i, row in ipairs(job.rows) do
     local source = title(row.source)
     if anchor and row.channel == anchor then source = "This chat  ·  " .. source end
-    table.insert(items, {id = "row" .. i, title = row.place, subtitle = source, detail = row.status})
+    table.insert(items, {id = "row" .. i, title = row.place, subtitle = source, detail = row.status,
+      pick = row.pick, sessionKey = row.sessionKey, sessionName = row.sessionName, tab = row.tab,
+      pane = row.pane, machine = row.machine})
   end
   return items
 end
@@ -195,6 +200,23 @@ end
 
 local function chat_count(n)
   return n .. (n == 1 and " chat" or " chats")
+end
+
+local function review(plan, name, note, ask, anchor)
+  local available = #plan.rows > 0 and plan.available ~= false
+  local selectable = native and available and type(plan.rows[1].pick) == "string"
+  if native and available then
+    for _, row in ipairs(plan.rows) do
+      if type(row.pick) ~= "string" and (driver or selectable) then
+        error("A Mac has an older picker. Run cs update there before selecting panes.", 0)
+      end
+    end
+  end
+  return ask{
+    title = available and ("Switch to " .. title(name)) or "No matching chats",
+    items = summary(plan, anchor), review = true, selectable = selectable, hint = available and note or nil,
+    confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
+  }
 end
 
 local function verify_chat(id, proc, state)
@@ -307,16 +329,13 @@ local function choose_scope(id, proc, state, name, previous)
   end
   if action == "session" or action == "rex" or action == "connected" then
     local plan = action == "connected" and invoke({cli, "_group", "connected", id, name}) or plans[action]
-    local available = #plan.rows > 0 and plan.available ~= false
-    local decision = pick{
-      title = available and ("Switch to " .. title(name)) or "No matching chats",
-      items = summary(plan, id), review = true, hint = available and note or nil,
-      confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
-    }
+    local decision, selected = review(plan, name, note, pick, id)
     if decision == "back" then return choose_scope(id, proc, state, name, action) end
-    if not available or decision ~= "yes" then return end
+    if #plan.rows == 0 or plan.available == false or decision ~= "yes" then return end
     verify(id, proc)
-    local started = invoke({cli, "_group", action, id, name, plan.stamp})
+    local argv = {cli, "_group", action, id, name, plan.stamp}
+    if selected then table.insert(argv, "selected") end
+    local started = invoke(argv, selected and rex.json.encode(selected) or nil)
     if action == "connected" then
       invoke({cli, "_remember", agent:lower(), action})
       return progress(started)
@@ -514,17 +533,14 @@ local function remote_accounts(ctx)
           request.op = "connected"
           plan = call(request)
         end
-        local available = #plan.rows > 0
         local note = name:sub(1, 6) == "codex:" and "Codex starts fresh after /exit."
           or "Claude waits for idle. Save drafts first. The destination can see chat history and files."
-        local decision = question{
-          title = available and ("Switch to " .. title(name)) or "No matching chats",
-          items = summary(plan), review = true, hint = available and note or nil,
-          confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
-        }
+        local decision, picks = review(plan, name, note, question)
         if decision ~= "back" then
-          if available and decision == "yes" then
+          if #plan.rows > 0 and decision == "yes" then
             request.stamp = plan.stamp
+            request.selected = picks
+            if picks and scope ~= "connected" then request.op = "switch_selected" end
             local started = call(request)
             if scope == "connected" then progress(started) end
           end
@@ -535,6 +551,8 @@ local function remote_accounts(ctx)
   end
   local items = account_items(state)
   local choice = question{title = "Agent Accounts", items = items, accounts = true,
+    version = state.viewerVersion, hostVersion = state.version or "older", launcherVersion = state.launcherVersion,
+    managed = state.managed, autoUpdate = state.autoUpdate,
     refreshing = state.refreshing, selectedID = state.profile}
   if choice == "@pending" then
     local function status(op, token) return call{op = op, anchor = state.anchor, token = token} end
@@ -565,6 +583,7 @@ local function show_accounts(ctx)
   native = state.native == true
   local items = account_items(state)
   local choice = pick{title = "Agent Accounts", items = items, accounts = true,
+    version = state.version, launcherVersion = state.launcherVersion, managed = state.can_queue, autoUpdate = state.autoUpdate,
     refreshing = state.refreshing, selectedID = state.profile}
   if not choice then return end
   if choice == "@refresh" then

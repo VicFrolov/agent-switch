@@ -21,7 +21,7 @@ if sys.argv[1:2] == ["auth"]:
 codex = Path(sys.argv[0]).name == "codex"
 path = Path(os.environ["CODEX_HOME"]) if codex else Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
 if not codex:
-    sid = sys.argv[2] if sys.argv[1:2] == ["--resume"] else str(uuid.uuid4())
+    sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else str(uuid.uuid4())
     (path / "sessions").mkdir(exist_ok=True)
     (path / "projects/test").mkdir(exist_ok=True)
     (path / "projects/test" / (sid + ".jsonl")).write_text("{}")
@@ -55,10 +55,10 @@ class AgentTests(unittest.TestCase):
         return subprocess.run([sys.executable, CLI, *args], env=self.env, text=True,
                               capture_output=True, check=check, timeout=5)
 
-    def launch(self, *args):
+    def launch(self, *args, executable=CLI):
         self.master, slave = pty.openpty()
         self.addCleanup(os.close, self.master)
-        self.agent = subprocess.Popen([sys.executable, CLI, *args], env=self.env, cwd=self.home,
+        self.agent = subprocess.Popen([sys.executable, executable, *args], env=self.env, cwd=self.home,
                                       stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True)
         os.close(slave)
         self.addCleanup(self.agent.stderr.close)
@@ -180,6 +180,22 @@ else:
         self.assertIn("73% used", profiles["default"])
         self.assertIn("19% used", profiles["work"])
         self.assertIsNone(profiles["codex:default"])
+
+    def test_rex_launcher_adopts_an_update_only_after_a_switch(self):
+        installed = self.home / ".local/bin/claude-switch"
+        installed.write_bytes(CLI.read_bytes())
+        installed.chmod(0o700)
+        self.launch("default", executable=installed)
+        before = self.wait_profile("default", 1)
+        updated = installed.with_suffix(".new")
+        updated.write_text(CLI.read_text().replace('VERSION = "', 'VERSION = "updated-'))
+        updated.chmod(0o700)
+        os.replace(updated, installed)
+        self.assertEqual(self.query()["launcherVersion"], before["launcherVersion"])
+        self.query(str(before["pid"]), before["id"], "work")
+        after = self.wait_profile("work", 2)
+        self.assertEqual(after["id"], before["id"])
+        self.assertEqual(after["launcherVersion"], "updated-" + before["launcherVersion"])
 
     def test_switch_then_queue_cancel_and_cross_agents(self):
         self.launch("default", "--model", "claude-test", "--append-system-prompt", "Follow the brief.")

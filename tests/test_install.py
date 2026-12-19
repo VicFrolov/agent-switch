@@ -1,5 +1,6 @@
 """Install in a temporary home. Never reload the real Rex configuration."""
 import os
+import json
 from pathlib import Path
 import stat
 import subprocess
@@ -83,6 +84,38 @@ class InstallTests(unittest.TestCase):
         for path in (self.state, self.state / "profiles", self.state / "codex",
                      self.state / "backups", self.home / ".config/claude-switch"):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+
+    def test_auto_update_is_opt_in_and_rechecks_only_once_daily(self):
+        self.run_install()
+        cs = self.bin / "cs"
+        def command(*args):
+            return subprocess.check_output([cs, *args], env=self.env, text=True)
+        git = self.bin / "git"
+        git.write_text('#!/bin/sh\necho check >> "$HOME/checks"\nexit 1\n')
+        git.chmod(0o700)
+        checks = self.home / "checks"
+        self.assertIn("off", command("auto-update"))
+        command("_auto_update")
+        self.assertFalse(checks.exists())
+        self.assertTrue(json.loads(command("_updates", "on"))["enabled"])
+        command("_auto_update")
+        command("_auto_update")
+        self.assertEqual(checks.read_text().splitlines(), ["check"])
+        self.assertIn("failed", command("auto-update", "status"))
+        state = self.state / "auto-update.json"
+        state.write_text('{"checked":0}')
+        command("_auto_update")
+        self.assertEqual(len(checks.read_text().splitlines()), 2)
+        command("auto-update", "off")
+        command("_auto_update")
+        self.assertEqual(len(checks.read_text().splitlines()), 2)
+        self.assertFalse(state.exists())
+
+    def test_repeat_install_reloads_even_if_already_current(self):
+        (self.bin / "rex").write_text('#!/bin/sh\necho "$@" >> "$HOME/rex-calls"\n')
+        self.run_install()
+        self.run_install()
+        self.assertEqual((self.home / "rex-calls").read_text().count("config reload"), 2)
 
     def test_shell_only_reinstall_repairs_modes_without_changing_shared_directories(self):
         self.run_install("--no-rex")

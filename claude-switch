@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.10.2"
+VERSION = "0.11.0"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -41,6 +41,8 @@ HELP = """cs                         Pick a Claude or Codex profile here
 cs add [NICKNAME]          Pick a local nickname, then sign in with Claude
 cs list                    List saved profiles
 cs update                  Install the latest main build on this Mac
+cs auto-update on|off|status  Check for newer builds daily on use, on this Mac only
+cs doctor                  Check picker, launcher and usage freshness on this Mac
 cs --switch NAME --scope S Preview and confirm a switch (add --preview to only list)
                            S = tab, session, rex, app or all on this Mac, or connected across Macs
 cs --check                 Compare sign-ins with saved Rex hosts
@@ -169,7 +171,7 @@ def detect_codex(pid):
 
 def new_nickname(value, agent="claude"):
     name = nickname(value)
-    if agent == "claude" and name == "update":
+    if agent == "claude" and name in ("update", "auto-update", "doctor"):
         raise Problem("That name is a command. Choose another nickname.")
     if agent == "codex":
         name = "codex:" + name
@@ -1013,7 +1015,10 @@ def refresh_usage(force=False):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return
+            # A second panel should receive the first panel's new readings, not the old cache.
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not force:
+                return
         for name in names() + codex_names():
             if not force and not needs_refresh(name):
                 continue
@@ -1025,7 +1030,8 @@ def refresh_usage(force=False):
 
 
 def needs_refresh(name):
-    if codex(name) and (not codex_home(name).is_dir() or not shutil.which("codex")):
+    # The Rex GUI can have a minimal PATH. codex_env resolves the login shell when refreshing.
+    if codex(name) and not codex_home(name).is_dir():
         return False
     return time.time() - read_json(cache_file(name)).get("at", 0) > 300 or not usage(name)
 
@@ -1065,6 +1071,8 @@ def usage(name):
         if minutes >= 60:
             age = f"{minutes // 60}h ago"
         summary = "  ·  ".join(parts) + " used" if parts else "No limit reported"
+        if minutes >= 5:
+            age = "Cached " + age
         return {"usage": summary + "  ·  " + age, "details": "  ·  ".join(details),
                 "meters": meters, "age": age, "tokens": data.get("tokens")}
     except (ValueError, TypeError, KeyError, OSError, OverflowError):
@@ -1191,7 +1199,7 @@ def pending_group():
 def picker(args):
     pid, block, process = args
     state = inspect_pane(pid, block, [], process)
-    state.update(profiles=profiles(), scopes=last_scopes())
+    state.update(profiles=profiles(), scopes=last_scopes(), version=VERSION, autoUpdate=AUTO_ENABLED.is_file())
     panel = HOME / ".config/claude-switch/AgentPanel"
     state["native"] = panel.is_file() and os.access(panel, os.X_OK)
     if pending := pending_group():
@@ -1285,6 +1293,7 @@ def request(server, name, pid, queued):
                     raise Problem("Cancel the queued switch first.")
                 prepare(name, pid, current, target)
             current["can_queue"] = True
+            current["launcherVersion"] = VERSION
             if pending_choice:
                 current["queued"] = pending_choice[0]
             conn.sendall(json.dumps(current).encode())
@@ -1410,8 +1419,13 @@ def interact(server, name, pid, master, saved):
 def run(name, args, keep):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("Open an interactive terminal to start an agent.")
+    installed = HOME / ".local/bin/claude-switch"
+    original = installed.stat() if BLOCK and installed.is_file() and installed.resolve() == Path(__file__).resolve() else None
     with control() as server:
         while True:
+            # Only refresh the launcher between agents, after the previous child has exited.
+            if original and installed.is_file() and not os.path.samestat(original, installed.stat()):
+                os.execv(installed, [str(installed), name, *args])
             if codex(name):
                 env = codex_env(name)
                 title = label(name)
@@ -1567,10 +1581,10 @@ def terminals(scope, anchor):
         if scope in ("session", "tab", "pane") and not any(anchor in blocks for _, _, blocks in tabs):
             continue
         found = True
-        for window, title, blocks in tabs:
+        for tab, (window, title, blocks) in enumerate(tabs, 1):
             if scope == "tab" and anchor not in blocks:
                 continue
-            for block in blocks:
+            for number, block in enumerate(blocks, 1):
                 if scope == "pane" and block != anchor:
                     continue
                 try:
@@ -1583,6 +1597,8 @@ def terminals(scope, anchor):
                         if not state:
                             continue
                     yield {"session": session, "window": window, "channel": block, "launcher": launcher,
+                           "tab": tab, "pane": number, "sessionName": title.removesuffix(f" · Tab {tab}"),
+                           "sessionKey": hashlib.sha256(session.encode()).hexdigest(),
                            "place": title + " · " + block[-6:]}, state
                 except UNAVAILABLE:
                     continue
@@ -1610,7 +1626,9 @@ def preview(scope, anchor, target):
             continue
         else:
             status = "idle" if state.get("idle") else "waiting for idle"
-        rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status))
+        identity = [location["channel"], location["launcher"], state["pid"], state.get("id"), source]
+        pick = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status, pick=pick))
     return dict(plan_for(scope, target, rows), skipped=skipped, notes=[text for _, text in skipped])
 
 
@@ -1710,8 +1728,24 @@ def panel_call(route, request):
 
 
 def panel_rows(plan):
-    return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"])
+    return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"],
+                 pick=row.get("pick"), sessionKey=row.get("sessionKey"), tab=row.get("tab"), pane=row.get("pane"))
             for row in plan["rows"]]
+
+
+def remote_sessions(label, rows):
+    # Resolve display names through the viewer's Rex connection. Agent Switch sends no session titles.
+    if not any(row.get("sessionKey") for row in rows):
+        return
+    labels = {}
+    with contextlib.suppress(*UNAVAILABLE):
+        listing = json.loads(rex("-S", label, "ls", "--json"))
+        labels = {hashlib.sha256(s["session_id"].encode()).hexdigest(): clean(s["label"])
+                  for s in listing["sessions"] if s.get("label")}
+    for row in rows:
+        key = row.get("sessionKey") or ""
+        row["sessionName"] = labels.get(key, "Session " + key[-6:])
+        row["machine"] = clean(label)
 
 
 def panel_request(request, session, block):
@@ -1731,7 +1765,9 @@ def panel_request(request, session, block):
     anchor = [session, block, pid, proc.get("cwd"), *(state.get(k) for k in ("pid", "id", "profile", "queued"))]
     stamp = hashlib.sha256(json.dumps(anchor).encode()).hexdigest()
     if op == "open":
-        result = dict(anchor=stamp, scopes=last_scopes(), profiles=panel_profiles(),
+        check_update()
+        result = dict(anchor=stamp, scopes=last_scopes(), profiles=panel_profiles(), version=VERSION,
+                      launcherVersion=state.get("launcherVersion"), managed=bool(state.get("can_queue")),
                       refreshing=any(needs_refresh(n) for n in names() + codex_names()))
         if state.get("profile"):
             result["profile"] = state["profile"]
@@ -1773,13 +1809,15 @@ def panel_request(request, session, block):
         return {"verified": True}
     if op == "split":
         return {"launch": [target], "launcher": pid}
-    if op != "switch" or request["scope"] not in ("pane", "session", "rex"):
+    if op not in ("switch", "switch_selected") or request["scope"] not in ("pane", "session", "rex"):
         raise Problem("Unknown account action.")
     scope = request["scope"]
     plan = preview(scope, block, target)
     if foreground(session, block) != int(pid):
         raise Problem("The original pane changed. Open the picker again.")
     plan["expected_key"] = key
+    if op == "switch_selected":
+        plan = selected_plan(plan, request.get("selected"))
     job = start_batch(plan, request["stamp"])
     remember_scope("codex" if codex(target) else "claude", scope)
     return dict(rows=panel_rows(job))
@@ -1793,12 +1831,14 @@ def panel_profiles():
 def viewer(data):
     route, request = data["route"], data["request"]
     if request["op"] == "open":
+        check_update()
         panel = HOME / ".config/claude-switch/AgentPanel"
         if not panel.is_file() or not os.access(panel, os.X_OK):
             return {"legacy": True}
         route["host"] = json.loads(rex("-S", route["server"], "api", "call", "server.status"))["host_id"]
         try:
-            return dict(panel_call(route, request), host=route["host"])
+            return dict(panel_call(route, request), host=route["host"], viewerVersion=VERSION,
+                        autoUpdate=AUTO_ENABLED.is_file())
         except Problem as error:
             if "Unknown account action." in str(error):
                 return {"legacy": True}
@@ -1814,12 +1854,16 @@ def viewer(data):
                 raise Problem("The selected host changed. Preview the group again.")
             return dict(rows=[], notes=plan["notes"] + ["No matching chats on the selected host."])
         if request.get("stamp"):
+            if "selected" in request:
+                plan = selected_plan(plan, request["selected"])
             job = start_batch(plan, request["stamp"])
             remember_scope("codex" if codex(target) else "claude", "connected")
             return group_status(token=job["token"])
         return dict(rows=plan["rows"], stamp=plan["stamp"], notes=plan["notes"])
     result = panel_call(route, request)
     if request["op"] == "options" and "key" in result:
+        remote_sessions(route.get("server"), [row for plan in result.get("plans", {}).values()
+                                              for row in plan["rows"]])
         result["matched"] = False
         with contextlib.suppress(*UNAVAILABLE):
             result["matched"] = result["key"] == profile_key(request["target"])
@@ -1839,7 +1883,7 @@ def host_request(request):
         plan = batch_status(op == "cancel", request["token"])
         if not plan.get("token"):
             raise Problem("No matching switch.")
-    elif op in ("preview", "start"):
+    elif op in ("preview", "start", "start_selected"):
         name = request["target"]
         if op == "preview" and name not in names() + codex_names():
             is_codex = codex(name)
@@ -1858,8 +1902,10 @@ def host_request(request):
         if profile_key(name) != request["key"]:
             raise Problem("Different login for this profile. Check /status.")
         plan = preview("rex", None, name)
-        if op == "start":
+        if op in ("start", "start_selected"):
             plan["expected_key"] = request["key"]
+            if op == "start_selected":
+                plan = selected_plan(plan, request.get("selected"))
             plan = start_batch(plan, request["stamp"])
     else:
         raise Problem("Unknown host operation.")
@@ -1892,7 +1938,7 @@ def connected_preview(target):
     known = {host}
     peers = []
     notes = list(local["notes"])
-    rows = [dict(row, place="This Mac · " + row["place"]) for row in local["rows"]]
+    rows = [dict(row, machine="This Mac", place="This Mac · " + row["place"]) for row in local["rows"]]
     listing = json.loads(rex("hosts", "check", "--json", timeout=10))
     for entry in listing.get("hosts", []):
         label = entry["label"]
@@ -1911,7 +1957,14 @@ def connected_preview(target):
                 if not result["notes"]:
                     notes.append(clean(label) + " · No eligible chats")
                 continue
-            peers.append(dict(peer, stamp=result["stamp"]))
+            remote_sessions(label, result["rows"])
+            picks = {}
+            for row in result["rows"]:
+                if row.get("pick"):
+                    token = remote + "/" + row["pick"]
+                    picks[token] = row["pick"]
+                    row["pick"] = token
+            peers.append(dict(peer, stamp=result["stamp"], picks=picks))
             rows.extend(dict(row, place=clean(label) + " · " + row["place"]) for row in result["rows"])
         except UNAVAILABLE as error:
             notes.append(clean(label) + " · " + host_error(error))
@@ -2078,11 +2131,33 @@ def batch_status(cancel=False, token=None):
         return job
 
 
+def selected_plan(plan, selected):
+    # Keep the full preview stamp. Any changed membership invalidates the review before dispatch.
+    if not isinstance(selected, list) or not selected or not all(isinstance(s, str) and s for s in selected):
+        raise Problem("Select at least one chat.")
+    chosen = set(selected)
+    eligible = {r.get("pick") for r in plan["rows"]}
+    if None in eligible or len(chosen) != len(selected) or len(eligible) != len(plan["rows"]) or not chosen <= eligible:
+        raise Problem("The selection changed. Preview the group again.")
+    rows = [r for r in plan["rows"] if r["pick"] in chosen]
+    if plan["scope"] != "connected":
+        return dict(plan, rows=rows)
+    local = dict(plan["local"], rows=[r for r in plan["local"]["rows"] if r["pick"] in chosen])
+    peers = []
+    for peer in plan["peers"]:
+        picks = [value for token, value in peer["picks"].items() if token in chosen]
+        if picks:
+            peers.append(dict(peer, selected=picks))
+    if len(local["rows"]) + sum(len(p["selected"]) for p in peers) != len(chosen):
+        raise Problem("Update Agent Switch on both Macs and preview again.")
+    return dict(plan, local=local, peers=peers, rows=rows)
+
+
 def start_batch(plan, stamp):
     if plan["stamp"] != stamp or not plan["rows"]:
         raise Problem("The chats changed. Preview the group again.")
     peers = plan.get("peers", [])
-    if peers:
+    if plan["scope"] == "connected":
         key = plan["key"]
         plan = dict(plan["local"], scope="connected", peers=peers, notes=plan["notes"], expected_key=key)
     with batch_lock() as old:
@@ -2094,15 +2169,20 @@ def start_batch(plan, stamp):
         for row in plan["rows"]:
             if row["chat"]:
                 row["status"] = "waiting for idle"
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", plan["token"]],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        if plan["rows"]:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", plan["token"]],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
         for peer in peers:
             peer["pending"] = True
         save_batch(plan)
     for peer in peers:
         try:
-            receipt = peer_request(peer, "start", target=plan["target"], key=key, stamp=peer["stamp"])
+            params = dict(target=plan["target"], key=key, stamp=peer["stamp"])
+            if "selected" in peer:
+                receipt = peer_request(peer, "start_selected", selected=peer["selected"], **params)
+            else:
+                receipt = peer_request(peer, "start", **params)
             peer["token"] = receipt["token"]
         except UNAVAILABLE as error:
             peer.update(pending=False, error=host_error(error) + " Check cs --status on that Mac.")
@@ -2193,7 +2273,9 @@ def groups(args):
             job = group_status(args[1] == "cancel", *args[2:])
         else:
             job = preview(*args[1:4])
-            if len(args) == 5:
+            if len(args) == 5 or (len(args) == 6 and args[5] == "selected"):
+                if len(args) == 6:
+                    job = selected_plan(job, json.load(sys.stdin))
                 job = start_batch(job, args[4])
                 if job.get("peers"):
                     job = group_status(token=job["token"])
@@ -2215,9 +2297,11 @@ def groups(args):
 
 
 UPDATE_URL = "https://github.com/VicFrolov/agent-switch.git"
+AUTO_UPDATE = ROOT / "auto-update.json"
+AUTO_ENABLED = ROOT / "auto-update.enabled"
 
 
-def update_install():
+def update_install(automatic=False):
     if not shutil.which("git"):
         raise Problem("Install Git first, then run cs update.")
     config = HOME / ".config"
@@ -2225,23 +2309,116 @@ def update_install():
     if not (config / "rex/accounts.lua").is_file():
         options.append("--no-rex")
     elif not shutil.which("rex"):
-        raise Problem("Open a shell with Rex on PATH to update the picker too.")
+        executable = config / "claude-switch/.rex-path"
+        if executable.is_file():
+            os.environ["PATH"] = str(Path(executable.read_text().strip()).parent) + os.pathsep + os.environ.get("PATH", "")
+        if not shutil.which("rex"):
+            raise Problem("Open a shell with Rex on PATH to update the picker too.")
     with tempfile.TemporaryDirectory(prefix="agent-switch-") as tmp:
         checkout = Path(tmp) / "repo"
         clone = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "main",
-                                "--single-branch", "--", UPDATE_URL, str(checkout)], cwd=tmp)
+                                "--single-branch", "--", UPDATE_URL, str(checkout)], cwd=tmp, timeout=90)
         if clone.returncode:
             raise Problem("Download failed. Check network and access to VicFrolov/agent-switch.")
         version = re.search(r'^VERSION = "(\d+\.\d+\.\d+)"$', (checkout / "claude-switch").read_text(), re.M)
         if not version:
             raise Problem("Downloaded version is unknown. Nothing installed.")
         latest = version[1]
-        if tuple(map(int, latest.split("."))) < tuple(map(int, VERSION.split("."))):
+        current = tuple(map(int, VERSION.split(".")))
+        candidate = tuple(map(int, latest.split(".")))
+        if automatic and (candidate == current or not AUTO_ENABLED.is_file()):
+            return "Up to date" if candidate == current else "Disabled"
+        if candidate < current:
             print(f"Installed {VERSION} is newer than main ({latest}). Keeping it.")
-            return
+            return "Newer local build"
         if subprocess.call(["/bin/sh", "./install.sh", *options], cwd=checkout):
             raise Problem("Update failed. Check the installer output above.")
         print(f"Agent Switch {latest} installed. New chats use the updated launcher.")
+        return "Installed " + latest
+
+
+def auto_update(option, *, panel=False):
+    if option == "off":
+        AUTO_ENABLED.unlink(missing_ok=True)
+        AUTO_UPDATE.unlink(missing_ok=True)
+    elif option == "on":
+        if not AUTO_ENABLED.is_file():
+            AUTO_UPDATE.unlink(missing_ok=True)
+            write_json(AUTO_ENABLED, True)
+        if not panel:
+            print("This Mac will install newer builds from GitHub main on use, at most daily.")
+    elif option != "status":
+        raise Problem("Use cs auto-update on, off or status.")
+    enabled = AUTO_ENABLED.is_file()
+    if panel:
+        print(json.dumps({"enabled": enabled}))
+        return
+    state = read_json(AUTO_UPDATE)
+    print("Auto-update on · " + state.get("result", "Checks on next use") if enabled else "Auto-update off")
+
+
+def update_due():
+    if not AUTO_ENABLED.is_file():
+        return False
+    checked = read_json(AUTO_UPDATE).get("checked")
+    return not isinstance(checked, (int, float)) or time.time() - checked >= 86400
+
+
+def check_update():
+    if not update_due():
+        return
+    installed = HOME / ".local/bin/claude-switch"
+    if not installed.is_file() or installed.resolve() != Path(__file__).resolve():
+        return
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "USER", "TMPDIR", "LOGNAME", "SHELL") if k in os.environ}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    with contextlib.suppress(OSError):
+        subprocess.Popen([sys.executable, str(installed), "_auto_update"], cwd=HOME, env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
+def update(automatic=False):
+    with (ROOT / "update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if automatic:
+                return
+            raise Problem("An update is already in progress on this Mac.")
+        if not automatic:
+            try:
+                update_install()
+            except subprocess.TimeoutExpired:
+                raise Problem("Download timed out. Try cs update again.")
+            return
+        if not update_due():
+            return
+        state = dict(checked=time.time(), result="Checking")
+        write_json(AUTO_UPDATE, state)
+        try:
+            state["result"] = update_install(automatic=True)
+        except (Problem, OSError, subprocess.TimeoutExpired) as error:
+            state["result"] = f"Check failed · {error}"
+        if AUTO_ENABLED.is_file():
+            write_json(AUTO_UPDATE, state)
+
+
+def doctor():
+    print(f"Agent Switch {VERSION} · This Mac")
+    auto_update("status")
+    for name in names() + codex_names():
+        print(name, "·", usage(name).get("age", "No usage reading"))
+    if not (HOME / ".config/rex/accounts.lua").is_file():
+        print("Rex integration not installed.")
+        return
+    binding = next((line for line in rex("keymap").splitlines() if line.startswith("shift+cmd+a ")), "")
+    print("Rex ·", binding or "No Cmd+Shift+A binding found")
+    counts = Counter((pane["sessionName"], state.get("launcherVersion", "earlier build")
+                      if state.get("can_queue") else "unmanaged") for pane, state in terminals("rex", None))
+    for (session, version), count in sorted(counts.items()):
+        print(f"{session} · {count} pane{'s' if count != 1 else ''} · launcher {version}")
+    print("Reopen the picker for current UI. Running agents keep their launcher until relaunched.")
 
 
 def main(args):
@@ -2252,8 +2429,6 @@ def main(args):
     if args in (["-h"], ["help"], ["--help"]):
         print(HELP)
         return
-    if args == ["--update"] or (args == ["update"] and "update" not in names()):
-        return update_install()
     if implicit:
         args = args[1:]
         keep = parse(args)
@@ -2267,6 +2442,21 @@ def main(args):
     ROOT.mkdir(parents=True, mode=0o700, exist_ok=True)
     PROFILES.mkdir(mode=0o700, exist_ok=True)
     CODEX_PROFILES.mkdir(mode=0o700, exist_ok=True)
+    if not implicit:
+        if args == ["--update"] or (args == ["update"] and "update" not in names()):
+            return update()
+        if args == ["_auto_update"]:
+            return update(automatic=True)
+        if len(args) == 2 and args[0] == "_updates":
+            return auto_update(args[1], panel=True)
+        if args[:1] in (["auto-update"], ["--auto-update"]) and args[0] not in names():
+            if len(args) > 2:
+                raise Problem("Use cs auto-update on, off or status.")
+            return auto_update(args[1] if len(args) == 2 else "status")
+        if args == ["--doctor"] or (args == ["doctor"] and "doctor" not in names()):
+            return doctor()
+    if implicit or not args or args[0] in ("_picker", "_remote") or args[0] in names() + codex_names():
+        check_update()
     if implicit:
         if sign_in:
             return login_picker(args[2:])

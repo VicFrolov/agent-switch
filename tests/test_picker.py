@@ -337,6 +337,65 @@ class PickerTests(unittest.TestCase):
             cancelled = cli["group_status"](True, job["token"])
             self.assertEqual([r["status"] for r in cancelled["rows"]], ["cancelled", "cancelled"])
 
+    def test_selected_remote_session_never_starts_local_or_other_host_panes(self):
+        cli = self.cli["preview"].__globals__
+        local = dict(channel="local", launcher=10, session="s", place="Local", window="w")
+        live = dict(profile="default", id="chat", pid=100, can_queue=True, idle=True)
+        calls = []
+
+        def rex(*args, **kwargs):
+            if args[0] == "hosts":
+                return json.dumps({"hosts": [dict(label=n, status="reachable") for n in ("Mini", "Third")]})
+            return json.dumps(dict(host_id=args[1] if args[0] == "-S" else "viewer"))
+
+        def peer(server, op, **args):
+            if op == "preview":
+                rows = [dict(place="Pane " + token, source="default", status="idle", pick=token)
+                        for token in ("first", "second", "unrelated")]
+                return dict(stamp="original", rows=rows, notes=[])
+            calls.append((server["label"], op, args["selected"]))
+            return {"token": "job"}
+
+        with patch.dict(cli, terminals=lambda *_: [(local, live)], profile_key=lambda _: "same",
+                        rex=rex, peer_request=peer), patch("subprocess.Popen") as worker:
+            plan = cli["connected_preview"]("work")
+            selected = cli["selected_plan"](plan, ["Mini/first", "Mini/second"])
+            with self.assertRaisesRegex(cli["Problem"], "chats changed"):
+                cli["start_batch"](selected, "different")
+            self.assertFalse(calls)
+            job = cli["start_batch"](selected, plan["stamp"])
+            self.assertEqual(job["rows"], [])
+            self.assertEqual(calls, [("Mini", "start_selected", ["first", "second"])])
+            worker.assert_not_called()
+
+    def test_selected_host_rejects_empty_duplicate_unknown_and_stale_panes(self):
+        cli = self.cli["host_request"].__globals__
+        local = dict(channel="pane", launcher=27, session="s", place="secret", window="w")
+        live = dict(profile="default", id="first", pid=42, can_queue=True, idle=True)
+        request = dict(op="preview", target="work", key="right", host="mini")
+        with patch.dict(cli, terminals=lambda *_: [(local, live)], profile_key=lambda _: "right",
+                        rex=lambda *_: '{"host_id":"mini"}'), patch("subprocess.Popen") as worker:
+            preview = cli["host_request"](request)
+            token = preview["rows"][0]["pick"]
+            request.update(op="start_selected", stamp=preview["stamp"])
+            for invalid in ([], [token, token], ["unknown"], None, token):
+                with self.assertRaises(cli["Problem"]):
+                    cli["host_request"](dict(request, selected=invalid))
+            live["id"] = "new"
+            with self.assertRaises(cli["Problem"]):
+                cli["host_request"](dict(request, selected=[token]))
+            worker.assert_not_called()
+
+    def test_codex_cache_refreshes_from_gui_without_codex_on_path(self):
+        cli = self.cli["needs_refresh"].__globals__
+        cli["codex_home"]("codex:default").mkdir()
+        with patch("shutil.which", return_value=None):
+            cli["save_usage"]("codex:default", [(300, 27, int(time.time()) + 3600)])
+            self.assertFalse(cli["needs_refresh"]("codex:default"))
+            with patch("time.time", return_value=time.time() + 601):
+                self.assertTrue(cli["needs_refresh"]("codex:default"))
+                self.assertIn("Cached", cli["usage"]("codex:default")["age"])
+
     def test_offline_peer_never_turns_a_connected_switch_into_local_only(self):
         cli = self.cli["preview"].__globals__
         local = dict(channel="local-pane", launcher=10, session="s", place="Local", window="w")
