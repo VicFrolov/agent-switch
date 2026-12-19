@@ -182,7 +182,7 @@ else:
         self.assertIsNone(profiles["codex:default"])
 
     def test_switch_then_queue_cancel_and_cross_agents(self):
-        self.launch("default", "--model", "claude-test")
+        self.launch("default", "--model", "claude-test", "--append-system-prompt", "Follow the brief.")
         first = self.wait_profile("default", 1)
         self.assertFalse(self.query("next", str(first["pid"]), "codex:default", block="wrong", check=False))
         self.query(str(first["pid"]), first["id"], "work")
@@ -202,7 +202,8 @@ else:
         fourth = self.wait_profile("default", 4)
         self.assertNotEqual(fourth["id"], first["id"])
         launches = [json.loads(line) for line in (self.home / "launches").read_text().splitlines()]
-        self.assertEqual(launches[1][1], ["--resume", first["id"], "--model", "claude-test"])
+        self.assertEqual(launches[1][1], ["--resume", first["id"], "--model", "claude-test",
+                                              "--append-system-prompt", "Follow the brief."])
         self.assertEqual(launches[2:], [[".codex", []], [".claude", []]])
 
     def launch_app(self, name="default"):
