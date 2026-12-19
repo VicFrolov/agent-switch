@@ -1464,10 +1464,11 @@ def interact(server, name, pid, master, saved, copied_from):
                     if current and not current["idle"]:
                         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
                     choice = choose(name)
-                    if choice and (codex(name) or codex(choice) or choice == name):
-                        queued[:] = [] if choice == name else [choice]
-                        if queued:
-                            input(f"  Press Enter, then /exit to start {choice} here. No chat is copied. ")
+                    if choice == name:
+                        queued[:] = []
+                    elif choice and (codex(name) or codex(choice)):
+                        if input(f"  Start a new {choice} chat here after /exit? No chat is copied [y/N] ").strip().lower() == "y":
+                            queued[:] = [choice]
                     elif choice:
                         email, displayed = claude_identity(choice)
                         if input(f"  Copy this chat and files Claude read from {name} to {choice} ({email})? [y/N] ").strip().lower() == "y":

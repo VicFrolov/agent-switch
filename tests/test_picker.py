@@ -35,6 +35,28 @@ class PickerTests(unittest.TestCase):
             self.cli["remote"]([str(pid), "test-pane"])
         return json.loads(output.getvalue()).get("profile")
 
+    def test_terminal_switch_requires_confirmation_before_resume_or_queue(self):
+        cli = self.cli["interact"].__globals__
+        current = dict(id="chat", idle=True)
+        for source, target, answer, expected in (
+            ("default", "work", "n", None),
+            ("default", "work", "y", ("work", "chat", "verified")),
+            ("default", "codex:default", "", None),
+            ("default", "codex:default", "y", ("codex:default", None, None)),
+            ("codex:default", "codex:work", "n", None),
+            ("codex:default", "codex:work", "y", ("codex:work", None, None)),
+        ):
+            ready = [([0], [], []), ([7], [], [])]
+            with self.subTest(target=target, answer=answer), patch("builtins.input", side_effect=[answer]), \
+                    patch.object(cli["select"], "select", side_effect=ready), \
+                    patch.object(cli["os"], "read", side_effect=[cli["KEY"], b""]), \
+                    patch.object(cli["os"], "kill") as kill, \
+                    patch.dict(cli, menu=lambda *args: contextlib.nullcontext(), snapshot=lambda *args: current,
+                               choose=lambda *args: target, prepare=lambda *args: "verified",
+                               claude_identity=lambda name: ("work@example.org", "verified")):
+                self.assertEqual(cli["interact"](object(), source, 12, 7, None, None), expected)
+                self.assertEqual(kill.called, target == "work" and answer == "y")
+
     def test_mac_check_preserves_missing_install_message(self):
         cli = self.cli["compare_macs"].__globals__
         def missing(route, request):
