@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.4"
+VERSION = "0.11.5"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"

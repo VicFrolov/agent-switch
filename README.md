@@ -59,6 +59,6 @@ cd agent-switch
 ./install.sh
 ```
 
-Open a new shell. Update each Mac with `cs update`. Turn on [daily checks](docs/guide.md#update) with `cs auto-update on`. Background installs require a trusted release signature. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
+Open a new shell. Update each Mac with `cs update`. Turn on [daily checks](docs/guide.md#update) with `cs auto-update on`. Background installs require a [trusted release signature](docs/guide.md#verify-updates). For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
 
 [Full guide](docs/guide.md) · [Uninstall](docs/guide.md#uninstall) · [MIT license](LICENSE)
