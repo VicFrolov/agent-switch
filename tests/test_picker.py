@@ -348,8 +348,8 @@ class PickerTests(unittest.TestCase):
 
     def test_rex_tab_session_and_machine_boundaries(self):
         cli = self.cli["preview"].__globals__
-        tabs = {"s1": [("w1", "One", ["anchor", "a", "b"]), ("w2", "Two", ["c"])],
-                "s2": [("w3", "Three", ["d", "e", "f"])]}
+        tabs = {"s1": [("w1", "One", {"anchor": None, "a": "Lead", "b": "Other"}), ("w2", "Two", {"c": "Search API"})],
+                "s2": [("w3", "Three", {"d": "Lead", "e": None, "f": None})]}
         pids = {"anchor": 10, "a": 11, "b": 12, "c": 13, "d": 14, "e": 15, "f": 16}
 
         def contact(pid, block, selection, timeout):
@@ -375,6 +375,9 @@ class PickerTests(unittest.TestCase):
         ):
             self.assertEqual(select("tab"), ["a"])
             self.assertEqual(select("session"), ["a", "c"])
+            named = cli["preview"]("session", "anchor", "work")["rows"]
+            self.assertEqual([r["paneName"] for r in named], ["Lead", "Search API"])
+            self.assertEqual(named[0]["place"], "One · Lead · Tab 1 · Pane 2")
             self.assertEqual(select("rex"), ["a", "c", "d"])
             with self.assertRaises(cli["Problem"]):
                 cli["preview"]("session", "missing", "work")
@@ -519,10 +522,47 @@ class PickerTests(unittest.TestCase):
             self.assertNotIn("private", json.dumps(response))
             self.assertEqual(response["rows"][0]["place"], "Pane abcdef")
 
+    def test_remote_labels_follow_the_exact_pane_without_exporting_titles(self):
+        import hashlib
+        cli = self.cli["windows"].__globals__
+        session, channel = "session:one", "block:secret-abc123"
+        key = hashlib.sha256(session.encode()).hexdigest()
+        def fake(*args):
+            self.assertEqual(args[:2], ("-S", "Studio"))
+            if args[2] == "ls":
+                return json.dumps({"sessions": [dict(session_id=session, label="Example"),
+                                                dict(session_id="other", label="Private")]})
+            self.assertEqual(args[2:], ("session", "inspect", session, "--json"))
+            blocks = [dict(block_id="file", creator_name="files"),
+                      dict(block_id=channel, creator_name="com.superlogical.terminal", label="Search\n API"),
+                      dict(block_id="other", creator_name="com.superlogical.terminal", label="shell")]
+            return json.dumps(dict(session_id=session, windows=[dict(window_id="w", layers=[dict(blocks=blocks)])]))
+        row = dict(channel=channel, tab=1, pane=1, paneName="Private label", source="work",
+                   status="idle", sessionKey=key, pick="stable")
+        rows = cli["panel_rows"](dict(rows=[row, dict(row, channel="block:changed-abc123"),
+                                            dict(row, pane=2, channel="other"), dict(row, pane=2)]))
+        self.assertNotIn("Private", json.dumps(rows))
+        self.assertNotIn("secret", json.dumps(rows))
+        with patch.dict(cli, rex=fake):
+            cli["remote_sessions"]("Studio", rows)
+        self.assertEqual(rows[0]["place"], "Example · Search API · Tab 1 · Pane 1")
+        self.assertEqual(rows[0]["pick"], "stable")
+        self.assertFalse(any(r.get("paneName") for r in rows[1:]))
+
+    def test_older_host_needs_only_the_session_listing(self):
+        import hashlib
+        cli = self.cli["windows"].__globals__
+        row = dict(sessionKey=hashlib.sha256(b"s").hexdigest(), tab=1, pane=2, place="Pane abcdef")
+        listing = json.dumps({"sessions": [dict(session_id="s", label="Example")]})
+        with patch.dict(cli, rex=lambda *args: listing if args == ("-S", "Studio", "ls", "--json") else self.fail(args)):
+            cli["remote_sessions"]("Studio", [row])
+        self.assertEqual(row["sessionName"], "Example")
+        self.assertNotIn("paneName", row)
+
     def test_unmanaged_claude_is_reported_without_sending_commands(self):
         cli = self.cli["preview"].__globals__
         self.session(self.default, 32)
-        tabs = [("window", "example", ["pane-abcdef"])]
+        tabs = [("window", "example", {"pane-abcdef": None})]
         with patch.dict(cli, rex=lambda *_: "session", windows=lambda *_: tabs, foreground=lambda *_: 32,
                         contact=lambda *_: self.fail("Unmanaged pane received a command")):
             plan = cli["preview"]("rex", None, "work")

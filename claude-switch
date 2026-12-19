@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.3"
+VERSION = "0.11.4"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -1641,14 +1641,24 @@ def clean(text):
     return "".join(c for c in text if c.isprintable())
 
 
-def windows(session):
-    view = json.loads(rex("session", "inspect", session, "--json"))
+def pane_name(block):
+    name = clean(block.get("label") or "").strip()
+    return name if name and name != "shell" else None
+
+
+def pane_place(session, tab, number, name):
+    return " · ".join(part for part in (session, name, f"Tab {tab}", f"Pane {number}") if part)
+
+
+def windows(session, server=None):
+    route = ["-S", server] if server else []
+    view = json.loads(rex(*route, "session", "inspect", session, "--json"))
     if view["session_id"] != session:
         raise Problem("Rex returned a different session.")
-    for i, window in enumerate(view.get("windows", []), 1):
-        blocks = [b["block_id"] for layer in window["layers"] for b in layer["blocks"]
-                  if b.get("creator_name") == "com.superlogical.terminal"]
-        yield window["window_id"], clean(view.get("label") or session) + f" · Tab {i}", blocks
+    for window in view.get("windows", []):
+        blocks = {b["block_id"]: pane_name(b) for layer in window["layers"] for b in layer["blocks"]
+                  if b.get("creator_name") == "com.superlogical.terminal"}
+        yield window["window_id"], clean(view.get("label") or session), blocks
 
 
 def foreground(session, block):
@@ -1694,7 +1704,7 @@ def terminals(scope, anchor):
         for tab, (window, title, blocks) in enumerate(tabs, 1):
             if scope == "tab" and anchor not in blocks:
                 continue
-            for number, block in enumerate(blocks, 1):
+            for number, (block, name) in enumerate(blocks.items(), 1):
                 if scope == "pane" and block != anchor:
                     continue
                 try:
@@ -1707,9 +1717,9 @@ def terminals(scope, anchor):
                         if not state:
                             continue
                     yield {"session": session, "window": window, "channel": block, "launcher": launcher,
-                           "tab": tab, "pane": number, "sessionName": title.removesuffix(f" · Tab {tab}"),
+                           "tab": tab, "pane": number, "sessionName": title, "paneName": name,
                            "sessionKey": hashlib.sha256(session.encode()).hexdigest(),
-                           "place": title + " · " + block[-6:]}, state
+                           "place": pane_place(title, tab, number, name)}, state
                 except UNAVAILABLE:
                     continue
     if scope in ("session", "tab", "pane") and not found:
@@ -1850,23 +1860,46 @@ def panel_call(route, request):
 
 def panel_rows(plan):
     return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"],
-                 pick=row.get("pick"), sessionKey=row.get("sessionKey"), tab=row.get("tab"), pane=row.get("pane"))
+                 pick=row.get("pick"), sessionKey=row.get("sessionKey"), tab=row.get("tab"), pane=row.get("pane"),
+                 paneKey=hashlib.sha256(row["channel"].encode()).hexdigest())
             for row in plan["rows"]]
 
 
 def remote_sessions(label, rows):
-    # Resolve display names through the viewer's Rex connection. Agent Switch sends no session titles.
-    if not any(row.get("sessionKey") for row in rows):
+    # Resolve titles on the viewing Mac. Host replies contain identifiers only.
+    keys = {row["sessionKey"] for row in rows if row.get("sessionKey")}
+    if not keys:
         return
-    labels = {}
+    sessions, names = {}, {}
     with contextlib.suppress(*UNAVAILABLE):
         listing = json.loads(rex("-S", label, "ls", "--json"))
-        labels = {hashlib.sha256(s["session_id"].encode()).hexdigest(): clean(s["label"])
-                  for s in listing["sessions"] if s.get("label")}
+        for session in listing["sessions"]:
+            key = hashlib.sha256(session["session_id"].encode()).hexdigest()
+            if key in keys:
+                sessions[key] = session["session_id"]
+                names[key] = clean(session.get("label") or session["session_id"])
+
+    def resolve(key):
+        labels = {}
+        with contextlib.suppress(*UNAVAILABLE):
+            for tab, (_, _, blocks) in enumerate(windows(sessions[key], label), 1):
+                for number, (block, name) in enumerate(blocks.items(), 1):
+                    labels[tab, number, hashlib.sha256(block.encode()).hexdigest()] = name
+        return key, labels
+
+    # Older hosts only provide session keys. Skip pane lookups that cannot be verified.
+    named_sessions = {row["sessionKey"] for row in rows if row.get("paneKey") and row.get("sessionKey") in sessions}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        panes = dict(pool.map(resolve, named_sessions))
     for row in rows:
         key = row.get("sessionKey") or ""
-        row["sessionName"] = labels.get(key, "Session " + key[-6:])
+        row["sessionName"] = names.get(key, "Session " + key[-6:])
         row["machine"] = clean(label)
+        tab, number = row.get("tab"), row.get("pane")
+        name = panes.get(key, {}).get((tab, number, row.get("paneKey")))
+        if name:
+            row["paneName"] = name
+            row["place"] = pane_place(row["sessionName"], tab, number, name)
 
 
 def panel_request(request, session, block):
@@ -1992,6 +2025,8 @@ def viewer(data):
             return group_status(token=job["token"])
         return dict(rows=plan["rows"], stamp=plan["stamp"], notes=plan["notes"])
     result = panel_call(route, request)
+    if result.get("rows"):
+        remote_sessions(route["server"], result["rows"])
     if request["op"] == "options" and "key" in result:
         remote_sessions(route.get("server"), [row for plan in result.get("plans", {}).values()
                                               for row in plan["rows"]])
@@ -2128,6 +2163,7 @@ def group_status(cancel=False, token=None):
             continue
         try:
             state = peer_request(peer, "cancel" if cancel else "status", token=peer["token"])
+            remote_sessions(peer["label"], state["rows"])
             rows.extend(dict(row, place=prefix + row["place"]) for row in state["rows"])
             peer["pending"] = any(row["status"] in PENDING + ("requested", "queued") for row in state["rows"])
         except UNAVAILABLE as error:

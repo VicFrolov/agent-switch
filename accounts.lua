@@ -118,7 +118,7 @@ local function other_panes(id)
         if block.block_id == id then
           host = block.host_id
         elseif block.creator_name == terminal then
-          table.insert(blocks, {id = block.block_id, host = block.host_id, tab = index})
+          table.insert(blocks, {id = block.block_id, host = block.host_id, tab = index, label = block.label})
         end
       end
     end
@@ -129,7 +129,7 @@ local function other_panes(id)
       local ok, proc = pcall(process, block.id)
       if ok and proc then
         table.insert(query, {block = block.id, pid = proc.pid, process = proc.name or ""})
-        table.insert(list, {id = block.id, tab = block.tab, proc = proc})
+        table.insert(list, {id = block.id, tab = block.tab, label = block.label, proc = proc})
       end
     end
   end
@@ -176,7 +176,7 @@ local function summary(job, anchor)
     if anchor and row.channel == anchor then source = "This chat  ·  " .. source end
     table.insert(items, {id = "row" .. i, title = row.place, subtitle = source, detail = row.status,
       pick = row.pick, sessionKey = row.sessionKey, sessionName = row.sessionName, tab = row.tab,
-      pane = row.pane, machine = row.machine})
+      pane = row.pane, paneName = row.paneName, machine = row.machine})
   end
   return items
 end
@@ -326,7 +326,9 @@ local function choose_scope(id, proc, state, name, previous)
     panes = other_panes(id)
     for _, pane in ipairs(panes) do
       if pane.profile == name then
-        option(pane.id, "Go to existing " .. agent .. " chat  ·  Tab " .. pane.tab, pane.proc.cwd, pane.id:sub(-6))
+        local label = pane.label and pane.label ~= "" and pane.label ~= "shell" and pane.label:gsub("%c", "") or nil
+        option(pane.id, "Go to " .. (label or ("existing " .. agent .. " chat")) .. "  ·  Tab " .. pane.tab,
+               pane.proc.cwd, pane.id:sub(-6))
       end
     end
     if changing_agent then
