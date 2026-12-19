@@ -27,7 +27,15 @@ The installer stores backups under `~/.local/state/claude-switch/backups`. On in
 
 Run `cs update` in a shell on each Mac. It downloads the main branch from [VicFrolov/agent-switch](https://github.com/VicFrolov/agent-switch) into a temporary folder and runs the installer. Your working copy stays untouched. The installer keeps your sign-ins and switch preferences, preserves shell-only installs, and checks for edited files. Each update tries to build the native panel, so a Mac that couldn't build it before picks it up once Xcode is ready. A newer local version stays in place.
 
-For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If you already have a profile named `update`, run `cs --update`. Use `cs --version` to verify the installation. Existing chats keep their original launcher until restarted.
+For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If a saved profile uses a command name, use `cs --update`, `cs --auto-update` or `cs --doctor`.
+
+**Daily checks are off by default.** Click the version in the picker and enable **Check for updates daily**, or run `cs auto-update on`. Each Mac checks on use at most once every 24 hours. Use `cs auto-update status` for the result or `cs auto-update off` to stop checks.
+
+**Release verification.** Without a trusted signer, background checks only report available updates. Running `cs update` manually trusts the current GitHub main branch and runs its installer. To require signatures for both manual and automatic installs, put an independently verified release signer's public key in `~/.config/claude-switch/allowed_signers` using [Git's SSH allowed signers format](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgsshallowedSignersFile). The exact main commit must have an annotated, SSH-signed `vX.Y.Z` tag matching the version. If verification fails, nothing installs.
+
+**Different panes look out of date?** Reopen **⌘⇧A** after updating. Rex reloads the shortcut across sessions. The version button shows the viewing Mac’s picker, the remote host build and the current pane’s launcher when available. A remote chat shows that host’s accounts and cached usage. Click **Refresh** for a new reading. Run `cs doctor` in a shell on either Mac for a per-session report.
+
+You can keep Rex and your chats open. Pre-0.11 launchers need a one-time relaunch of the agent in that pane to pick up launcher changes. The current shortcut still works with compatible older launchers. From 0.11, Rex launchers pick up new code between agent launches during a switch. If a shortcut still looks stale, run `rex config reload` locally on the affected Mac.
 
 ## First switch
 
@@ -39,7 +47,7 @@ For an older release without this command, run `git pull --ff-only && ./install.
 | What you choose | What happens |
 | --- | --- |
 | The checked profile | The current chat stays put. If other chats can switch to this profile, you can choose a group. |
-| Another Claude profile while using Claude | Choose **Switch just this chat** to resume here. A managed busy chat waits for idle. Claude can ask you to copy the conversation. |
+| Another Claude profile while using Claude | Choose **Copy this chat & switch** to confirm. Claude copies the saved conversation when idle. |
 | A different agent | Focus an existing chat or open a split to keep the original chat and its connections running. **Start here after /exit** opens a separate chat in the same folder. |
 | A different Codex profile | Choose **Switch just this pane**. Finish the turn and type `/exit`. After a clean exit the launcher starts a fresh chat here, in the same directory. Reopen the picker to cancel a queued switch. |
 | **Go to existing chat** | Focus that profile's existing pane in this Rex session. The chat keeps its history and live connections. |
@@ -58,15 +66,17 @@ Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain 
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and pick the destination account. **Switch just this chat** (Claude) or **Switch just this pane** (Codex) affects the current pane only. Review the destination and confirm before the switch starts or is queued. The **Ctrl+backslash** picker also requires a **y** confirmation.
+Press **⌘⇧A** and pick the destination account. Choose **Switch just this chat** for Claude or **Switch just this pane** for local Codex. Review the destination and confirm before the switch starts or is queued. In the **Ctrl+backslash** picker, type **y** to confirm or press **Enter** to cancel.
 
 **Review** shows which chats will switch. For example, if two chats are in this session and one more is in another session, you’ll see **Review 2 chats in this session** and **Review 3 chats on this Mac**. If both cover the same chats, you only see one choice.
 
 <img src="choose-chats.png" alt="Switch this chat or review two chats in this session, three on this Mac, or connected Macs" width="560">
 
-Check the list, then click **Switch 3 chats** or press **⌘Return** in the native panel. Use **←** to go back or **Esc** to close. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first.
+Check the list, then click **Copy & switch 3 chats** for Claude or **Switch 3 chats** for Codex. In the native panel, **⌘Return** confirms, **←** goes back and **Esc** closes. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first.
 
-<img src="review-chats.png" alt="Review the three chats that will switch and the skipped pane before confirming" width="560">
+In the native picker, **Select all** starts checked for the scope you chose. Click **Only** next to a session to exclude every other session and Mac. Session checkboxes select or clear all its panes. You can also check individual panes. The confirmation count updates with your selection. If a pane changes during review, preview again. The compact and terminal pickers still confirm the full scope.
+
+<img src="review-chats.png" alt="Only the three Analytics panes on Studio are selected. The other two sessions are unchecked." width="560">
 
 A Claude group only changes Claude accounts. A Codex group only changes Codex accounts. [Handoffs](#hand-off-between-agents) apply to one chat at a time.
 
@@ -92,23 +102,32 @@ cs --cancel
 
 Only listed chats of the chosen agent participate. The switcher skips unmanaged panes, the destination profile and existing queues. After an upgrade, relaunch older non-Rex chats through `cs` to make them discoverable. The switch applies once. New chats keep their usual defaults.
 
-- **Claude** waits up to an hour for idle. Finish any approval prompts yourself. Save drafts before confirming. The launcher checks the original chat and resumes its saved ID in place. Blank chats are skipped. A [copy prompt](#claude-account-prompts) or MCP sign-in may still need your attention.
+- **Claude** waits up to an hour for the original chat to be saved and idle. **Waiting for shell to finish** means Claude still reports a running shell, even if the prompt is visible. Finish any approval prompts yourself. A [copy prompt](#claude-account-prompts) or MCP sign-in may still need your attention.
+- **Blank prompt?** Choose **Start fresh in this pane** to use the new account before your first message. Save drafts first. A group switch waits for the first saved message. Until **Active here** changes, new messages use the original account.
 - **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
-- Open the pending row in **Agent Accounts…** to review progress. Run `cs --status` to see the latest group even after it finishes. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
+- Reopen **⌘⇧A** to see which profile is active and whether the latest switch is pending or failed in this chat. Select the status row for details, or run `cs --status` on the Mac that queued the switch. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
+
+**Saw `action "claude_accounts": context deadline exceeded`?** Check `cs --status` before retrying a group switch. Earlier versions kept the native picker inside [Rex’s 30-second action limit](https://www.superlogical.com/rex/docs/customize/actions). From 0.10.2 the native panel runs separately and keeps the original pane selected for the switch. You can also preview from a shell with `cs --switch work --scope rex --preview`.
 
 ## Remote Rex sessions
 
-Install Agent Switch 0.8 or later on each Mac. Run `rex hosts check` on the Mac you plan to switch from. Each remote Mac needs an open Rex pane and its own sign-in. Use `cs add work` or `cs add codex:work` to add a missing profile and `cs login default` to sign in to the default Claude profile.
+Install Agent Switch 0.10 or later on both Macs for the native remote picker. Connect to the remote host in Rex and open a pane there. Press **⌘⇧A**. The panel opens on the Mac you're using, with the host name at the top and that host’s accounts, usage and reset times. Token breakdowns stay local. Run **⌘U** in a local picker on the host to see its breakdown.
 
-- **Review … on this Mac** covers Rex sessions on the Mac hosting the chats.
-- **Review connected Macs** checks the other hosts configured on the Mac running the picker. Choose this option from a local Rex pane or run `cs --switch work --scope connected --preview`. Check the machine names, pane IDs and any skips. To confirm in a shell, rerun without `--preview` and answer **y**. A switch needs at least one matching remote chat.
-- From a **remote pane**, **⌘⇧A** opens a temporary split on the host Mac. Its menu uses the host’s own profiles, sessions and configured hosts. Press Return without a selection to close it.
+**One Mac can have extra accounts.** For example, a Claude profile named `work` only on the Mini can still resume a Mini chat. To use the same profile on both Macs, run `cs add work` on the laptop and sign in with the same email. A Codex profile named `codex:work` is separate. Existing profiles use `cs login work` or `cs login codex:work`. If you see **Missing nickname · Same login as…**, the account already exists under another name. Check the intended login on each Mac before adding any profile.
 
-Only same-agent profiles with the same nickname and verified email participate. The switcher compares email hashes. The Rex connection carries profile names, host and pane identifiers, switch requests and status. Each Mac keeps its own credentials, chat history, and MCP connections. Review the listed chats before confirming. Offline hosts, missing profiles and login mismatches appear in the preview.
+- **Check Macs** or `cs --check` compares saved profiles with your configured Rex hosts. A remote panel automatically compares the selected host with your Mac. Click the result to see missing profiles, different logins, sign-in problems and unreachable hosts. Use **Refresh** after signing in.
+- Single-chat, session and host choices only affect the Mac named in the panel. Review the affected panes before confirming. Adding an account, signing in or deliberately starting another chat opens a split.
+- **Review connected Macs** uses the viewing Mac's host list. Use the same agent, nickname and login on each Mac. For Claude, select the same organization too. A gap in a different profile is fine. Check the affected panes and any skips before confirming. From a shell, preview with `cs --switch work --scope connected --preview`, then omit `--preview` and answer **y** to confirm.
+
+If the destination profile is missing, an updated host reports how many managed chats it skipped. Sign in on that host with the same nickname and email, then preview again. If the account already exists under another name, Agent Switch shows the nickname and leaves those chats alone.
+
+Agent Switch compares fingerprints of signed-in email addresses. For Claude it also includes the account and organization IDs when available. A match does not verify identical workspace access, plans or permissions. Rex carries profile names, usage readings, host and pane identifiers, switch requests and status. Credentials, transcripts and MCP connections stay on each Mac.
+
+An older host or a viewer without the native panel can still use the numbered terminal picker. Press Return without a selection to close it. Updating and reloading the Rex configuration changes the shortcut for existing panes. Running chats keep their current launcher and environment until relaunched.
 
 Each Mac handles its own queue. A disconnect can leave some hosts switched and others pending. Check `cs --status` or run `cs --cancel` on the initiating Mac. Check the affected Mac directly if it cannot be reached. Cancellation stops pending work only. New panes and reconnecting hosts are never added to an approved switch.
 
-**Missing Claude pane?** A pane started outside `cs` has no launcher to restart it. In that pane, press **⌘⇧A**, choose a different Claude account and **Switch just this chat**, then follow the prompt to run `/exit` and `cs resume` in the same pane within 15 minutes. For new chats, start with `cs default` or `cs work`.
+**Missing Claude pane?** A pane started outside `cs` has no launcher to restart it. In that pane, press **⌘⇧A**, choose a different Claude account and **Copy this chat & switch**, then follow the prompt to run `/exit` and `cs resume` in the same pane within 15 minutes. For new chats, start with `cs default` or `cs work`.
 
 ## Account usage
 
@@ -122,11 +141,34 @@ Readings older than five minutes refresh when you open the picker. **Refresh** (
 
 Usage snapshots stay in the private state directory. The meter saves no prompts, terminal output, transcripts or login tokens.
 
+### Claude token breakdown
+
+In the native **⌘⇧A** panel, click the chart beside a Claude account or highlight it and press **⌘U**. Pick the last **5h**, **24h** or **7d**. Click a session to see its agents, then an agent to see individual runs. Use the back arrow to undo a filter. Escape returns to accounts.
+
+- **Runs** shows task descriptions when available. Filter by a word like `review` to see the combined share of matching tasks. **Branches** groups by project folder and Git branch.
+- **Activity** estimates which tool a response called. **Test commands** counts responses invoking known test runners. **Test results** counts replies linked to those results. A reply launching another test counts once under commands. Custom scripts and work writing tests can appear under other activities.
+- **Models**, **Skills** and **MCP** use Claude’s recorded labels. Each view groups the same tokens. Hover over a row for input, output and cache counts.
+
+Percentages are shares of the selected local tokens. They include input, output and cache writes. Turn on **Include cache reads** to count reused context. These rolling windows and token shares can differ from provider reset windows, plan usage and billing.
+
+The report reads local Claude Code history on demand. It matches account IDs in session records and assigns a subagent to its parent only when ownership is clear. It skips copied responses and reports unknown ownership across profiles. Older history can be incomplete. No transcripts or commands are uploaded or saved by the report. Session titles, branch names and task descriptions may be private.
+
+For a terminal or a different Mac, run `cs --breakdown work 7d` on that Mac. Omit the nickname for the default Claude account and the period for 24 hours.
+
+### Claude sign-ins
+
+Run `cs login` to choose a Claude profile by number or nickname. Press **+** for a new sign-in or **Enter** to cancel. The interactive zsh wrapper offers the same choice for `claude auth login` when a Claude sign-in or additional profile already exists. To refresh a specific profile directly, run `cs login default` or `cs login work`.
+
+If **Same login as** appears in `cs list` or **⌘⇧A**, both profiles have the same saved email. Run `cs login default --email you@example.com` with the email you want for that profile. Confirm the browser account before authorizing. Claude uses the address as a hint and may reuse a browser session. Agent Switch checks the resulting email and warns on a duplicate or mismatch. Claude may already have saved the returned login. Retry with the intended account if that happens.
+
+Direct binaries, `command claude`, explicit Claude configuration directories, noninteractive calls and Console logins bypass the chooser. The chooser only handles Claude Code subscription sign-ins. Shared projects and tools stay in place.
+
 ## Terminal commands
 
 ```sh
 cs                           # Pick an agent and profile
 cs list                      # Show local profiles
+cs --check                   # Compare logins across Macs
 cs --usage                   # Refresh Claude and Codex plan usage
 cs add personal              # Add a Claude login
 cs add codex:work            # Add a Codex login
@@ -142,31 +184,17 @@ In a fresh interactive zsh shell, standard `claude` and bare `codex` launches us
 
 ## Claude account prompts
 
-**The picker confirms which chats to switch.** Claude separately checks whether the destination account can receive each conversation, including the files Claude read. Agent Switch leaves that check enabled by default. Keep Claude's prompt enabled when accounts have different data access rules; the picker confirmation does not replace that check.
+Confirm once with **Copy this chat & switch** or **Copy & switch** for a group. Review the destination and the selected chats first. The destination account can see the saved history, including file contents Claude read. Use only accounts authorized to share that information.
 
-If Claude says the session belongs to another account, verify the destination before choosing **Copy … and continue**. At **Copy this session**, choose **Continue** to share the history or **Go Back** to stop. A copy can get a new session ID.
+Agent Switch rechecks the destination login and uses [Claude’s session fork](https://code.claude.com/docs/en/cli-reference) to continue the exact saved chat under a new ID. The original is preserved. To resume later, choose the latest copy. Each Mac handles its own chats.
 
-### For two trusted accounts
+On [Claude Code 2.1.339+](https://github.com/anthropics/claude-code/releases/tag/v2.1.339), Agent Switch sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` only in the Claude process launched for an approved copy. The setting lasts for that process, including any manual account change inside it. Ordinary managed launches, manual resumes and fresh chats do not get the flag. Remove any old global export from `~/.zshrc` to restore Claude's usual behavior outside Agent Switch in new shells.
 
-Choose **Don’t ask again** if Claude offers it for the accounts shown. The [Claude Code team describes this choice](https://github.com/anthropics/claude-code/issues/113656) for a specific direction. Switching back may prompt separately.
-
-### For new panes
-
-[Claude Code 2.1.339](https://github.com/anthropics/claude-code/releases/tag/v2.1.339) added an environment variable to disable the account dialog. To try it in one new launcher, run this at the shell prompt.
-
-```sh
-CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 cs default
-```
-
-That launcher passes the setting to Claude when it restarts after a switch. This applies to **any destination account** in that launcher. Exit and launch `cs default` normally to use your usual settings again.
-
-To use it in **all new interactive zsh shells**, add `export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` to `~/.zshrc` on each Mac and open new panes. This also affects Claude outside Agent Switch. Only do this if every account you use there can receive your chats and file contents. To undo it, remove the line and start fresh shells.
-
-**Already running chats** keep their original environment. Setting the variable on `cs --switch` cannot change other launchers or answer prompts already on screen. Group review, workspace trust and MCP approvals are separate. The [`--allow-account-switch` flag](https://code.claude.com/docs/en/cli-reference) applies to noninteractive `claude -p` runs.
+A change of destination login or Claude organization stops the switch. Older launchers and profiles without a verifiable account and organization may still show Claude's own confirmation. A dialog already on screen needs your response. Folder trust, tool permissions, MCP sign-ins and administrator policies remain in effect.
 
 ## What carries over
 
-- **Claude to Claude** resumes the current chat by ID. If [Claude makes a copy](#claude-account-prompts), resume the latest copy to keep subsequent turns. A blank prompt may start fresh.
+- **Claude to Claude** continues the selected conversation in a [new copy](#claude-account-prompts). A blank prompt may start fresh.
 - **Connections** restart with the agent. Local MCP servers can reconnect. OAuth services, workspace trust and account-specific connectors may need approval or sign-in again. Unsent text and running tasks do not transfer.
 - **Claude storage** uses separate sign-in directories. Existing project histories, plans, file history, tasks, skills, commands, agents, rules, plugins, settings, keybindings and CLAUDE.md can be linked back to `~/.claude`. Editing shared files affects both profiles.
 - **Codex storage** uses `~/.codex` for the default and a separate [CODEX_HOME](https://developers.openai.com/codex/config-advanced/) per added profile. Each has its own local chat history, user configuration and login flow. The picker uses profile nicknames. It does not read Codex tokens. Project rules, the working directory, shell environment and machine-level integrations can still be shared.

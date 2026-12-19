@@ -52,6 +52,19 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "f7f8b9ff23449be52881a6d0ba292a226c97a3f0889b789e052916f26db6a597",
+        "019b335b0682859f8697f2f21cb701882f156119edd69552275d2e259a7a9b4d",
+        "8620a5a544991f291d872a1336eba65e30995ac363efa4600952eab438789372",
+        "8f21d71835c1b6693f752a31c63da6b3eddab3969d8fb951409951f3afdba486",
+        "5589b5ee7846c7060fcaf5265bff67aec020a67e7901a18d9c4debd4ce13c5f8",
+        "fb0d4ffc3b14f1faf3ec5ef6c354a5e26a68125dba0fb013f68a10f3e1548c99",
+        "f63c23eea57743762e7f24c394c2fe59eb1c86bc928fe294ecd3c83404b9d273",
+        "c0e43e26e52fdcda2fcde7e83244978b89e0551cfdef40c0d937191dae98d3bf",
+        "10ac3f2c1b43e9f685da1cf29c6a4dda195562d52660b981b99d7182481b4894",
+        "664e212de07d67ef549c4018a173076ffbb7a36f00efb55293146303af71e9fe",
+        "a740c8fcf6712d75d6b1ec006c8975a15e19ca7bd0060df1488ab92458bc6bdc",
+        "eaa39e63a6464b5ac5aa32ef18c3e124d606f98239200154039cf4621883a115",
+        "a9f178fed816af0889eda2f1590ccf676e0858f46017f3cc4de9cf79a803414e",
         "931be7130fff7946a986ccf249319cbc89611e8fb43be417b633624a9107445a",
         "9237fc7a15e1ea514783a50b7ef55cda1426f9c541cccc3e9a76b3292618cf6f",
         "6bf5ab7cd468e78735a7eda9fd43a2d794ce38b49f0a608f21c7adac90c49135",
@@ -69,10 +82,17 @@ old = {
         "096112a09e94f8b295b0894783718b916436ac5e0c829215a47c3424ca745351",
         "382f55653ac42ca88ec7a1a2f00587285bc6e93b3296ff3d6470b3fa126962e3",
         "ed1b16d939bc85ed3c57c1426a5103a12e18a3500e222bc77a8e27c7f65fc7be",
-        "a9f178fed816af0889eda2f1590ccf676e0858f46017f3cc4de9cf79a803414e",
     },
     interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
     picker: {
+        "d25389e22c588a4551e8c6cca1b3d6c721dd0c8b3183cd5c320e4b5c1bddcaeb",
+        "c5c827d2e996025fee6f35e79914e5e1e5f0fb0b7072bcecc0233499bfc2d36e",
+        "7f6e85bab17543cebb713e77f7d1345a5a441cf1888c55a00f91dcf714585715",
+        "e906e68683436e74139ff3ff6ff1f43f87339e4f952f109caa253368ff5a3200",
+        "7ef43a3af816a876b10583e8e101567a2a432731f8d48790d38b6b756081ec8c",
+        "a936adf2c35953df834016e3653c414eb173a8eb03ee7368574a9e126e42ceff",
+        "e7d852380d143af0f3e978da3f259debf7da52fb747ddcfd0dd3bfd9c3d430e1",
+        "c44b005983323f70ba0be49c4d7a682b22e8396ca9fd8aa33330b87e09f84c70",
         "560b66c895f0b6dd4223737561da79a0fd224d5e1037404db062d6e36064b91e",
         "759c516fa0571022760a0e47926d4ef3c1cd7e0b0e0cd7dd50f62c2a59e467af",
         "be7d010350b6bdcfab00f4f54e5e86b04b511e81f701ce6ac0c314b3a741a4f1",
@@ -83,7 +103,6 @@ old = {
         "468bb7dec39d49cbab520fa71e9a906bad4f48700432e75adb1ff371c044a32e",
         "d734de942d85b9b427f425e065e8a3e4487449b3c69f3c63221673b4005c13ec",
         "bdbf0f533a481a5d4de11aa9d2bdc9dfbd45e93c1fa1fd96c19ac6216234a4f8",
-        "c44b005983323f70ba0be49c4d7a682b22e8396ca9fd8aa33330b87e09f84c70",
     },
 }
 changes = {}
@@ -187,7 +206,7 @@ def plan_panel():
     ).returncode == 0:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / panel.name
-            build = subprocess.run(["xcrun", "swiftc", str(source), "-o", str(output)], capture_output=True)
+            build = subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", str(source), "-o", str(output)], capture_output=True)
             if build.returncode == 0:
                 binary = output.read_bytes()
                 plan(panel, binary, 0o700)
@@ -218,7 +237,11 @@ private_directory(state)
 private_directory(backups)
 if not args.uninstall:
     private_directory(interactive.parent)
+else:
+    (state / "auto-update.enabled").unlink(missing_ok=True)
 if unchanged:
+    if use_rex:
+        subprocess.run(["rex", "config", "reload"], check=True)
     sys.exit(0)
 backup = Path(tempfile.mkdtemp(prefix="install-", dir=backups))
 print(f"Backup at {backup}", flush=True)

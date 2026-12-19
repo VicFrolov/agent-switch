@@ -1,5 +1,6 @@
 """Install in a temporary home. Never reload the real Rex configuration."""
 import os
+import json
 from pathlib import Path
 import stat
 import subprocess
@@ -10,6 +11,7 @@ import unittest
 INSTALL = Path(__file__).resolve().parents[1] / "install.sh"
 SOURCES = ("install.sh", "claude-switch", "interactive.zsh", "accounts.lua", "AgentPanel.swift")
 RELEASE_083 = "b34bed4f05b359c9a3157679c890000da4f86127"
+RELEASE_0112 = "4c96851c71d64e479567fff4ebda8b745e7095a7"
 
 
 class InstallTests(unittest.TestCase):
@@ -52,16 +54,16 @@ class InstallTests(unittest.TestCase):
             return subprocess.run([self.bin / "cs", "update"], cwd=self.home, env=env, capture_output=True, text=True)
         return update
 
-    def check_update_from_083(self, *, rex):
+    def check_update_from(self, revision, *, rex):
         # Use the shipped installer and launcher, including their original update behavior.
-        previous = self.home / "0.8.3"
+        previous = self.home / "previous"
         previous.mkdir()
         git = ["git", "-C", str(INSTALL.parent)]
         offline = dict(self.env, GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1")
-        if subprocess.run([*git, "cat-file", "-e", RELEASE_083], env=offline, capture_output=True).returncode:
-            self.skipTest("Upgrade test needs the 0.8.3 commit in local Git history")
+        if subprocess.run([*git, "cat-file", "-e", revision], env=offline, capture_output=True).returncode:
+            self.skipTest(f"Upgrade test needs {revision[:7]} in local Git history")
         for name in SOURCES:
-            blob = subprocess.run([*git, "show", f"{RELEASE_083}:{name}"], env=offline, capture_output=True, check=True)
+            blob = subprocess.run([*git, "show", f"{revision}:{name}"], env=offline, capture_output=True, check=True)
             (previous / name).write_bytes(blob.stdout)
         options = ["--compact"] if rex else ["--no-rex"]
         subprocess.run(["/bin/sh", previous / "install.sh", *options], env=self.env, capture_output=True, check=True)
@@ -89,10 +91,16 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(picker.exists())
 
     def test_update_from_083_shell_only(self):
-        self.check_update_from_083(rex=False)
+        self.check_update_from(RELEASE_083, rex=False)
 
     def test_update_from_083_with_rex(self):
-        self.check_update_from_083(rex=True)
+        self.check_update_from(RELEASE_083, rex=True)
+
+    def test_update_from_0112_shell_only(self):
+        self.check_update_from(RELEASE_0112, rex=False)
+
+    def test_update_from_0112_with_rex(self):
+        self.check_update_from(RELEASE_0112, rex=True)
 
     def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
         self.run_install()
@@ -131,6 +139,78 @@ class InstallTests(unittest.TestCase):
         for path in (self.state, self.state / "profiles", self.state / "codex",
                      self.state / "backups", self.home / ".config/claude-switch"):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+
+    def test_auto_update_is_opt_in_and_rechecks_only_once_daily(self):
+        self.run_install()
+        cs = self.bin / "cs"
+        def command(*args):
+            return subprocess.check_output([cs, *args], env=self.env, text=True)
+        git = self.bin / "git"
+        git.write_text('#!/bin/sh\necho check >> "$HOME/checks"\nexit 1\n')
+        git.chmod(0o700)
+        checks = self.home / "checks"
+        self.assertIn("off", command("auto-update"))
+        command("_auto_update")
+        self.assertFalse(checks.exists())
+        self.assertTrue(json.loads(command("_updates", "on"))["enabled"])
+        command("_auto_update")
+        command("_auto_update")
+        self.assertEqual(checks.read_text().splitlines(), ["check"])
+        self.assertIn("failed", command("auto-update", "status"))
+        state = self.state / "auto-update.json"
+        state.write_text('{"checked":0}')
+        command("_auto_update")
+        self.assertEqual(len(checks.read_text().splitlines()), 2)
+        command("auto-update", "off")
+        command("_auto_update")
+        self.assertEqual(len(checks.read_text().splitlines()), 2)
+        self.assertFalse(state.exists())
+
+    def test_background_installer_requires_a_trusted_tag_on_the_exact_commit(self):
+        self.run_install()
+        cs = self.bin / "cs"
+        source = self.home / "upstream"
+        source.mkdir()
+        env = dict(self.env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
+                   GIT_CONFIG_VALUE_0="https://github.com/VicFrolov/agent-switch.git", GIT_ALLOW_PROTOCOL="file")
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                           cwd=source, env=env, capture_output=True, check=True)
+        git("init", "-b", "main")
+        (source / "claude-switch").write_text('VERSION = "99.0.1"\n')
+        marker = self.home / "installed"
+        (source / "install.sh").write_text('echo ok > "$HOME/installed"\n')
+        git("add", ".")
+        git("commit", "-m", "fixture")
+        def check():
+            (self.state / "auto-update.json").write_text('{"checked":0}')
+            subprocess.run([cs, "_auto_update"], cwd=self.home, env=env, check=True)
+            return json.loads((self.state / "auto-update.json").read_text())["result"]
+        subprocess.run([cs, "auto-update", "on"], env=env, check=True, capture_output=True)
+        self.assertIn("available", check())
+        self.assertFalse(marker.exists())
+        allowed = self.home / ".config/claude-switch/allowed_signers"
+        allowed.write_text("")
+        self.assertIn("No signed", check())
+        self.assertFalse(marker.exists())
+        key = self.home / "test-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], env=env, check=True)
+        git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "tag", "-s", "v99.0.1", "-m", "test")
+        self.assertIn("Untrusted", check())
+        self.assertFalse(marker.exists())
+        allowed.write_text("test@example.org " + key.with_suffix(".pub").read_text())
+        self.assertEqual(check(), "Installed 99.0.1")
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        git("commit", "--allow-empty", "-m", "unsigned later commit")
+        self.assertIn("No signed", check())
+        self.assertFalse(marker.exists())
+
+    def test_repeat_install_reloads_even_if_already_current(self):
+        (self.bin / "rex").write_text('#!/bin/sh\necho "$@" >> "$HOME/rex-calls"\n')
+        self.run_install()
+        self.run_install()
+        self.assertEqual((self.home / "rex-calls").read_text().count("config reload"), 2)
 
     def test_shell_only_reinstall_repairs_modes_without_changing_shared_directories(self):
         self.run_install("--no-rex")
