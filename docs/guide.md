@@ -74,6 +74,8 @@ Press **⌘⇧A** and pick the destination account. For one local Claude chat, *
 
 Check the list, then click **Copy & switch 3 chats** for Claude or **Switch 3 chats** for Codex. In the native panel, **⌘Return** confirms, **←** goes back and **Esc** closes. The picker remembers your last confirmed choice separately for Claude and Codex. The compact picker puts it first.
 
+The review groups chats by Mac and session. Named Rex panes show their task name next to the tab and pane numbers. Unnamed panes and older remote hosts keep their numbered labels. The viewing Mac reads labels through Rex. Selecting a chat always uses the verified pane and chat identifiers.
+
 In the native picker, **Select all** starts checked for the scope you chose. Click **Only** next to a session to exclude every other session and Mac. Session checkboxes select or clear all its panes. You can also check individual panes. The confirmation count updates with your selection. If a pane changes during review, preview again. The compact and terminal pickers still confirm the full scope.
 
 <img src="review-chats.png" alt="Only the three Analytics panes on Studio are selected. The other two sessions are unchecked." width="560">

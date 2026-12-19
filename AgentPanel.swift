@@ -9,7 +9,7 @@ struct Meter: Decodable {
 
 struct Choice: Decodable, Identifiable {
     let id, title: String
-    let pick, sessionKey, sessionName, machine: String?
+    let pick, sessionKey, sessionName, paneName, machine: String?
     let tab, pane: Int?
     let subtitle, detail, symbol, age, details, provider: String?
     let meters: [Meter]?
@@ -701,11 +701,17 @@ struct PaneReview: View {
                         if let key = item.pick {
                             let tab = item.tab.map { "Tab \($0)  ·  " } ?? ""
                             let pane = item.pane.map(String.init) ?? String(item.title.suffix(6))
-                            checkbox(tab + "Pane " + pane, keys: [key]).help(item.title)
+                            let position = tab + "Pane " + pane
+                            checkbox(item.paneName ?? position, keys: [key]).help(item.title)
+                                .frame(width: 182, alignment: .leading)
+                            Text(item.paneName == nil ? "" : position)
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                .frame(width: 92, alignment: .leading)
                         }
-                        Text(item.subtitle ?? "").foregroundStyle(.secondary)
-                        Spacer()
-                        Text(item.detail ?? "").font(.callout).foregroundStyle(.secondary)
+                        Text(item.subtitle ?? "").lineLimit(1).foregroundStyle(.secondary).help(item.subtitle ?? "")
+                        Spacer(minLength: 0)
+                        Text(item.detail ?? "").font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                            .fixedSize()
                     }.padding(.leading, 36).padding(.trailing, 12).frame(height: 34)
                 }
             }
