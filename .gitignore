@@ -18,6 +18,7 @@
 !/tests/test_host_error.py
 !/docs/
 !/docs/guide.md
+!/docs/agent-switch-signing.pub
 !/docs/agent-switch.gif
 !/docs/choose-chats.png
 !/docs/review-chats.png
