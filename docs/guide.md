@@ -100,9 +100,10 @@ cs --cancel
 
 Only listed chats of the chosen agent participate. The switcher skips unmanaged panes, the destination profile and existing queues. After an upgrade, relaunch older non-Rex chats through `cs` to make them discoverable. The switch applies once. New chats keep their usual defaults.
 
-- **Claude** waits up to an hour for idle. Finish any approval prompts yourself. Save drafts before confirming. The launcher checks the original chat and resumes its saved ID in place. Blank chats are skipped. A [copy prompt](#claude-account-prompts) or MCP sign-in may still need your attention.
+- **Claude** waits up to an hour for the original chat to be saved and idle. **Waiting for shell to finish** means Claude still reports a running shell, even if the prompt is visible. Finish any approval prompts yourself. A [copy prompt](#claude-account-prompts) or MCP sign-in may still need your attention.
+- **Blank prompt?** Choose **Start fresh in this pane** to use the new account before your first message. Save drafts first. A group switch waits for the first saved message. Until **Active here** changes, new messages use the original account.
 - **Codex** queues a fresh chat on the chosen profile after a clean `/exit` in each pane. Finish active work first.
-- Open the pending row in **Agent Accounts…** to review progress. Run `cs --status` to see the latest group even after it finishes. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
+- Reopen **⌘⇧A** to see which profile is active and whether the latest switch is pending or failed in this chat. Select the status row for details, or run `cs --status` on the Mac that queued the switch. **Cancel pending switches** or `cs --cancel` stops pending changes. A restart already sent to Claude cannot be undone. Cancel an individual Codex queue from its account picker.
 
 **Saw `action "claude_accounts": context deadline exceeded`?** Check `cs --status` before retrying a group switch. Earlier versions kept the native picker inside [Rex’s 30-second action limit](https://www.superlogical.com/rex/docs/customize/actions). From 0.10.2 the native panel runs separately and keeps the original pane selected for the switch. You can also preview from a shell with `cs --switch work --scope rex --preview`.
 

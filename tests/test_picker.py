@@ -54,6 +54,26 @@ class PickerTests(unittest.TestCase):
             job["peers"] = [{"pending": True}]
             self.assertTrue(cli["pending_group"]()["connected"])
 
+    def test_picker_only_reports_a_failed_switch_for_the_same_live_chat(self):
+        cli = self.cli["pending_group"].__globals__
+        row = dict(channel="here", source="default", child=81, chat="original", status="skipped · no saved messages")
+        job = dict(target="work", token="receipt", until=time.time() + 60, rows=[row])
+        state = dict(profile="default", pid=81, id="original")
+        cli["save_batch"](job)
+        notice = cli["pending_group"]("here", state)
+        self.assertEqual(notice["here"], row["status"])
+        self.assertFalse(notice["waiting"])
+        self.assertEqual(notice["token"], "receipt")
+        self.assertIsNone(cli["pending_group"]("elsewhere", state))
+        for changed in (dict(pid=82), dict(id="new"), dict(profile="work")):
+            self.assertIsNone(cli["pending_group"]("here", dict(state, **changed)))
+        row["status"] = cli["WAIT_FOR_SAVE"]
+        cli["save_batch"](job)
+        self.assertTrue(cli["pending_group"]("here", state)["waiting"])
+        cli["save_batch"](dict(job, until=0))
+        self.assertEqual(cli["pending_group"]("here", state)["here"], "expired")
+        self.assertEqual(cli["batch_status"]()["rows"][0]["status"], "expired")
+
     def test_missing_remote_profile_explains_skips_without_offering_an_alias_or_exposing_panes(self):
         cli = self.cli["host_request"].__globals__
         request = dict(host="mini", op="preview", target="other", key="different")
@@ -120,6 +140,7 @@ class PickerTests(unittest.TestCase):
             return cli["panel_request"](dict(op=op, host="mini", **extra), "s", "b")
         def start(plan, stamp):
             calls.append(stamp)
+            self.assertEqual(bool(plan["rows"][0].get("fresh")), len(calls) == 2)
             return plan
         calls = []
         with patch.dict(cli, rex=rex, windows=lambda s: [("w", "name", ["b"])],
@@ -142,6 +163,15 @@ class PickerTests(unittest.TestCase):
             self.assertFalse(calls)
             panel("switch", **params, scope="pane", key="valid", stamp=stamp)
             self.assertEqual(calls, [stamp])
+            fresh = dict(params, key="valid", stamp=stamp, fresh=True)
+            with self.assertRaises(cli["Problem"]):
+                panel("switch", **fresh, scope="session")
+            with patch.dict(live, idle=False), self.assertRaises(cli["Problem"]):
+                panel("switch", **fresh, scope="pane")
+            with patch.dict(cli, resume_args=lambda sid: ["--resume", sid]), self.assertRaises(cli["Problem"]):
+                panel("switch", **fresh, scope="pane")
+            panel("switch", **fresh, scope="pane")
+            self.assertEqual(calls, [stamp, stamp])
 
     def test_remote_viewer_can_switch_one_host_without_a_local_match(self):
         cli = self.cli["viewer"].__globals__
@@ -502,10 +532,30 @@ class PickerTests(unittest.TestCase):
             with patch.dict(state, idle=False):
                 self.assertEqual(cli["advance"](row, "work"), "waiting for idle")
             with patch.dict(cli, resume_args=lambda sid: []):
-                self.assertIn("no saved", cli["advance"](row, "work"))
+                self.assertEqual(cli["advance"](row, "work"), "waiting for first save")
             with patch.dict(cli, resume_args=lambda sid: ["--resume", sid]):
                 with self.assertRaisesRegex(cli["Problem"], "moved"):
                     cli["advance"](row, "work")
+
+    def test_fresh_start_cannot_restart_a_busy_or_newly_saved_chat(self):
+        cli = self.cli["advance"].__globals__
+        row = dict(launcher=7, child=8, channel="pane", chat="original", source="default", status="idle", fresh=True)
+        state = dict(profile="default", id="original", pid=8, idle=True)
+        sends = []
+        def contact(pid, block, selection, timeout=None):
+            if selection:
+                sends.append(selection)
+            return state
+        with patch.dict(cli, contact=contact):
+            with patch.dict(state, idle=False):
+                self.assertIn("skipped", cli["advance"](row, "work"))
+            with patch.dict(cli, resume_args=lambda sid: ["--resume", sid]):
+                self.assertIn("skipped", cli["advance"](row, "work"))
+            self.assertFalse(sends)
+            self.assertEqual(cli["advance"](row, "work"), "requested")
+            self.assertEqual(sends, [["8", "original", "work"]])
+            state.update(profile="work", pid=9, id="new")
+            self.assertEqual(cli["advance"](dict(row, status="requested"), "work"), "started fresh")
 
     def test_last_scope_is_automatic_and_separate_per_agent(self):
         read = self.cli["last_scopes"]

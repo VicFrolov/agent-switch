@@ -222,6 +222,19 @@ else:
                                               "--append-system-prompt", "Follow the brief."])
         self.assertEqual(launches[2:], [[".codex", []], [".claude", []]])
 
+    def test_fresh_only_switch_rejects_a_saved_chat_and_never_resumes_another_one(self):
+        self.launch("default")
+        first = self.wait_profile("default", 1)
+        self.assertTrue(first["canStartFresh"])
+        selection = ["fresh", str(first["pid"]), first["id"], "work"]
+        self.assertFalse(self.query(*selection, check=False))
+        self.assertEqual(self.query()["pid"], first["pid"])
+        (self.home / ".claude/projects/test" / (first["id"] + ".jsonl")).unlink()
+        self.query(*selection)
+        second = self.wait_profile("work", 2)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(json.loads((self.home / "launches").read_text().splitlines()[1])[1], [])
+
     def launch_app(self, name="default"):
         self.env.pop("REX_BLOCK")
         self.env["TERM_PROGRAM"] = "ghostty"
@@ -275,6 +288,30 @@ else:
         self.assertNotEqual(self.invoke("_group", "cancel", "stale", check=False).returncode, 0)
         self.assertEqual(self.group("cancel", job["token"])["rows"][0]["status"], "cancelled")
         self.assertEqual(self.group("app", "", "work")["stamp"], plan["stamp"])
+
+    def test_switch_waits_for_first_save_then_resumes_the_same_chat(self):
+        self.launch_app()
+        row, = self.group("app", "", "work")["rows"]
+        transcript = self.home / ".claude/projects/test" / (row["chat"] + ".jsonl")
+        transcript.unlink()
+        plan = self.group("app", "", "work")
+        self.assertEqual(plan["rows"][0]["status"], "waiting for first save")
+        job = self.group("app", "", "work", plan["stamp"])
+        self.assertEqual(self.group("cancel", job["token"])["rows"][0]["status"], "cancelled")
+        self.group("app", "", "work", plan["stamp"])
+        time.sleep(2.5)
+        self.assertEqual(self.group("status")["rows"][0]["status"], "waiting for first save")
+        registry = self.home / ".claude/sessions" / (str(row["child"]) + ".json")
+        original = json.loads(registry.read_text())
+        registry.write_text(json.dumps(dict(original, status="shell")))
+        transcript.write_text("{}")
+        self.wait_status("waiting for shell to finish")
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
+        registry.write_text(json.dumps(original))
+        self.wait_status("switched")
+        launches = (self.home / "launches").read_text().splitlines()
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(json.loads(launches[1])[1], ["--resume", row["chat"]])
 
     def test_group_codex_queues_without_interrupting_and_can_cancel(self):
         (self.home / ".local/state/claude-switch/codex/work").mkdir(parents=True)

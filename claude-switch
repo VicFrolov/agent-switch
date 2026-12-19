@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
 ROOT = HOME / ".local/state/claude-switch"
@@ -48,7 +48,7 @@ cs --switch NAME --scope S Preview and confirm a switch (add --preview to only l
 cs --check                 Compare sign-ins with saved Rex hosts
 cs --usage                 Refresh Claude and Codex plan usage
 cs --breakdown [NAME] [5h|24h|7d]  Show local Claude tokens (default profile, last 24h)
-cs --status                Show the latest group switch
+cs --status                Show the latest queued switch
 cs --cancel                Cancel pending changes from that switch
 cs resume                  Finish a handoff from a pre-existing Rex chat
 cs NAME [options]          Start Claude with a profile, e.g. cs personal -r
@@ -355,11 +355,19 @@ def snapshot(name, pid):
 
 
 def resume_args(sid):
-    for root in (DEFAULT / "projects").iterdir():
+    for root in (DEFAULT / "projects").glob("*"):
         file = root / (sid + ".jsonl")
         if file.is_file() and file.stat().st_size:
             return ["--resume", sid]
     return []
+
+
+def idle_wait(state):
+    # Older launchers only report an idle boolean. Check the same child and chat on the host.
+    info = read_json(folder(state["profile"]) / "sessions" / f'{state["pid"]}.json')
+    if info.get("sessionId") == state.get("id") and info.get("status") == "shell":
+        return "waiting for shell to finish"
+    return "waiting for idle"
 
 
 def address(pid):
@@ -1184,16 +1192,30 @@ def handoff_draft(state):
     return {"text": "".join(c for c in note if c.isprintable() or c in "\n\t"), "hint": hint}
 
 
-def pending_group():
+def pending_group(block=None, state=None):
     # The worker atomically replaces this file. Only an explicit status request should wait for its lock.
     latest = read_json(BATCH)
+    if not latest:
+        return
     remote_pending = any(peer.get("pending") for peer in latest.get("peers", []))
     statuses = ("queued", "requested")
     if time.time() < latest.get("until", 0):
         statuses += PENDING
     count = sum(r["status"] in statuses for r in latest.get("rows", []))
-    if count or remote_pending:
-        return dict(count=count, target=latest["target"], connected=remote_pending)
+    result = dict(count=count, target=latest["target"], connected=remote_pending)
+    for row in latest.get("rows", []):
+        if (not block or not state or row.get("channel") != block or row.get("child") != state.get("pid")
+                or row.get("chat") != state.get("id") or row.get("source") != state.get("profile")):
+            continue
+        status = row["status"]
+        if status in PENDING and status not in statuses:
+            status = "expired"
+        elif status == "waiting for idle" and not state.get("idle"):
+            status = idle_wait(state)
+        if status not in ("cancelled", "switched", "check chat copy", "started fresh"):
+            result.update(here=status, waiting=status in statuses, token=latest.get("token"))
+    if count or remote_pending or "here" in result:
+        return result
 
 
 def picker(args):
@@ -1202,7 +1224,7 @@ def picker(args):
     state.update(profiles=profiles(), scopes=last_scopes(), version=VERSION, autoUpdate=AUTO_ENABLED.is_file())
     panel = HOME / ".config/claude-switch/AgentPanel"
     state["native"] = panel.is_file() and os.access(panel, os.X_OK)
-    if pending := pending_group():
+    if pending := pending_group(block, state):
         state["pending"] = pending
     state["refreshing"] = any(needs_refresh(n) for n in names() + codex_names())
     if state["refreshing"] and not state["native"]:
@@ -1286,31 +1308,38 @@ def request(server, name, pid, queued):
             elif selection:
                 if codex(name):
                     raise Problem("Exit Codex before changing agents.")
+                fresh = selection[0] == "fresh"
+                if fresh:
+                    selection = selection[1:]
                 expected_pid, sid, target = selection
                 if str(pid) != expected_pid or current["id"] != sid:
                     raise Problem("Claude changed sessions. Choose again.")
                 if queued:
                     raise Problem("Cancel the queued switch first.")
-                prepare(name, pid, current, target)
+                prepare(name, pid, current, target, fresh=fresh)
             current["can_queue"] = True
+            if not codex(name):
+                current["canStartFresh"] = True
             current["launcherVersion"] = VERSION
             if pending_choice:
                 current["queued"] = pending_choice[0]
             conn.sendall(json.dumps(current).encode())
             queued[:] = pending_choice
             if target:
-                return target, current["id"]
+                return target, "" if fresh else current["id"]
         except (Problem, ValueError, TypeError, OSError) as error:
             with contextlib.suppress(OSError):
                 conn.sendall(json.dumps({"error": str(error)}).encode())
 
 
-def prepare(name, pid, current, target):
+def prepare(name, pid, current, target, *, fresh=False):
     if not current["idle"]:
         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
     if target == name:
         raise Problem("This account is already active.")
     check_login(target)
+    if fresh and resume_args(current["id"]):
+        raise Problem("The chat now has messages. Review it again before switching.")
     if snapshot(name, pid) != current:
         raise Problem("Claude changed state. Wait for the prompt and try again.")
 
@@ -1466,6 +1495,9 @@ def run(name, args, keep):
                 if status != 0:
                     return os.waitstatus_to_exitcode(status)
                 args, keep = [], []
+                continue
+            if sid == "":
+                args = keep
                 continue
             args = resume_args(sid) + keep
             if not args or args[0] != "--resume":
@@ -1624,8 +1656,10 @@ def preview(scope, anchor, target):
             status = "after /exit"
         elif not state.get("id"):
             continue
+        elif not state.get("idle"):
+            status = idle_wait(state)
         else:
-            status = "idle" if state.get("idle") else "waiting for idle"
+            status = "idle" if resume_args(state["id"]) else WAIT_FOR_SAVE
         identity = [location["channel"], location["launcher"], state["pid"], state.get("id"), source]
         pick = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status, pick=pick))
@@ -1759,6 +1793,10 @@ def panel_request(request, session, block):
         return {"profiles": panel_profiles()}
     if not any(block in blocks for _, _, blocks in windows(session)):
         raise Problem("The pane moved. Open the picker again.")
+    # Follow a receipt through a Claude restart even while the new child has no session record.
+    if op == "status" and request.get("token"):
+        job = group_status(token=request["token"])
+        return dict(rows=panel_rows(job), target=job.get("target"), token=job.get("token"))
     proc = json.loads(rex("block", "call", "-s", session, "-b", block, "process"))["foreground"]
     pid = str(proc["pid"])
     state = inspect_pane(pid, block, [], proc.get("name", ""))
@@ -1768,10 +1806,11 @@ def panel_request(request, session, block):
         check_update()
         result = dict(anchor=stamp, scopes=last_scopes(), profiles=panel_profiles(), version=VERSION,
                       launcherVersion=state.get("launcherVersion"), managed=bool(state.get("can_queue")),
+                      canStartFresh=bool(state.get("canStartFresh")),
                       refreshing=any(needs_refresh(n) for n in names() + codex_names()))
         if state.get("profile"):
             result["profile"] = state["profile"]
-        if pending := pending_group():
+        if pending := pending_group(block, state):
             result["pending"] = pending
         return result
     if request.get("anchor") != stamp:
@@ -1818,9 +1857,13 @@ def panel_request(request, session, block):
     plan["expected_key"] = key
     if op == "switch_selected":
         plan = selected_plan(plan, request.get("selected"))
+    if request.get("fresh") is True:
+        if scope != "pane" or len(plan["rows"]) != 1 or plan["rows"][0]["status"] != WAIT_FOR_SAVE:
+            raise Problem("The chat changed. Review it again before starting fresh.")
+        plan["rows"][0]["fresh"] = True
     job = start_batch(plan, request["stamp"])
     remember_scope("codex" if codex(target) else "claude", scope)
-    return dict(rows=panel_rows(job))
+    return dict(rows=panel_rows(job), target=target, token=job.get("token"))
 
 
 def panel_profiles():
@@ -2028,6 +2071,8 @@ def advance(row, target, cancel=False, expected_key=None):
         raise
     if state["pid"] != row["child"] or state["profile"] != row["source"] or state.get("id") != row["chat"]:
         if state["profile"] == target and row["status"] in ("requested", "queued"):
+            if row.get("fresh") and row["chat"] != state.get("id"):
+                return "started fresh"
             return "switched" if row["chat"] == state.get("id") else "check chat copy"
         return "skipped · chat changed"
     if row["status"] == "queued":
@@ -2049,14 +2094,24 @@ def advance(row, target, cancel=False, expected_key=None):
         contact(launcher, channel, ["next", str(row["child"]), target])
         return "queued"
     if not state.get("idle"):
-        return "waiting for idle"
+        if row.get("fresh"):
+            return "skipped · chat became busy"
+        return idle_wait(state)
+    if row["status"] == WAIT_FOR_SAVE and not resume_args(row["chat"]):
+        return WAIT_FOR_SAVE
     if row["status"] != "idle":
         return "idle"
-    if not resume_args(row["chat"]):
-        return "skipped · no saved messages"
+    saved = bool(resume_args(row["chat"]))
+    if saved and row.get("fresh"):
+        return "skipped · chat now has messages"
+    if not saved and not row.get("fresh"):
+        return WAIT_FOR_SAVE
     verify_location(row)
     # The launcher rechecks the exact child, ID and idle state after checking the destination login.
-    contact(launcher, channel, [str(row["child"]), row["chat"], target])
+    selection = [str(row["child"]), row["chat"], target]
+    if row.get("fresh") and state.get("canStartFresh"):
+        selection.insert(0, "fresh")
+    contact(launcher, channel, selection)
     row["check_until"] = time.time() + 90
     return "requested"
 
@@ -2072,7 +2127,8 @@ def save_batch(job):
     write_json(BATCH, job)
 
 
-PENDING = ("idle", "waiting for idle", "after /exit")
+WAIT_FOR_SAVE = "waiting for first save"
+PENDING = ("idle", "waiting for idle", "waiting for shell to finish", WAIT_FOR_SAVE, "starting fresh", "after /exit")
 
 
 def has_pending(job):
@@ -2167,7 +2223,9 @@ def start_batch(plan, stamp):
             raise Problem("A group switch is pending. Use cs --status or cs --cancel first.")
         plan.update(token=uuid.uuid4().hex, until=time.time() + 3600)
         for row in plan["rows"]:
-            if row["chat"]:
+            if row.get("fresh"):
+                row["status"] = "starting fresh"
+            elif row["chat"] and row["status"] == "idle":
                 row["status"] = "waiting for idle"
         if plan["rows"]:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", plan["token"]],

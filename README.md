@@ -21,7 +21,7 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 
 **Review** groups panes by Rex session and Mac. All eligible panes in that scope start checked. Click **Only** beside a session to select it alone, or adjust individual checkboxes. Confirm with **⌘Return**. [See the panel](docs/guide.md#switch-multiple-chats)
 
-**Claude** resumes saved chats when idle. Save drafts first. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
+**Claude** resumes saved chats when idle. Save drafts first. Reopen **⌘⇧A** to check **Active here** and any pending switch. On a blank prompt, **Start fresh in this pane** switches before your first message. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
 
 ## Skip repeated Claude prompts
 
@@ -46,7 +46,7 @@ cs add work          # Sign in to Claude
 cs add codex:work    # Sign in to Codex
 cs --usage           # Refresh usage
 cs --breakdown work  # Explore local Claude tokens over the last 24 hours
-cs --status          # Check a group switch
+cs --status          # Check the latest queued switch
 cs update            # Update this Mac
 cs doctor            # Check the shortcut, launchers and usage age
 ```

@@ -77,6 +77,7 @@ local stub = {
       assert(not (state.agent == "codex" and argv[5]:sub(1, 6) ~= "codex:"))
       assert(argv[3] == here and argv[4] == "session")
       local row = {place = "Test", channel = here, source = "default", status = "waiting for idle", child = 9, chat = "chat"}
+      if state.blank then row.status = "waiting for first save" end
       data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
       data.connected = state.connected
@@ -233,6 +234,22 @@ claude.pending = {count = 1, target = "personal"}
 open(claude, "@pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
 claude.native, codex.native = true, true
+claude.pending = {count = 0, target = "personal", here = "skipped · no saved messages", waiting = false}
+open(claude)
+assert(questions[1].selectedID == "default" and questions[1].items[1].title:find("Didn't switch"))
+assert(questions[1].items[1].subtitle:find("no saved messages"))
+claude.pending = {count = 1, target = "personal", here = "waiting for shell to finish", waiting = true}
+open(claude)
+assert(questions[1].items[1].title:find("Pending") and questions[1].items[1].subtitle:find("shell"))
+claude.pending = nil
+claude.blank = true
+claude.canStartFresh = true
+open(claude, "personal")
+assert(questions[2].items[1].title == "Start fresh in this pane" and not command)
+open(claude, "personal", "pane")
+assert(command[5] == "fresh" and command[6] == "9" and command[7] == "chat" and command[8] == "personal")
+claude.blank = nil
+scopes.claude = "session"
 claude.onlySession = true
 open(claude, "personal", "session", "")
 assert(questions[2].selectedID == "session" and #questions[2].items == 2)

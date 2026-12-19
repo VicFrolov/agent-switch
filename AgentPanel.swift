@@ -593,8 +593,9 @@ struct Panel: View {
                     HStack(spacing: 6) {
                         Text(item.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                         if item.active == true {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
-                                .font(.system(size: 14)).accessibilityLabel("Active here")
+                            Label("Active here", systemImage: "checkmark.circle.fill")
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor)
+                                .fixedSize()
                         }
                     }
                     if accounts, let problem = matches?.first(where: { $0.name == item.id && !$0.match }) {
