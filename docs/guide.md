@@ -186,6 +186,8 @@ cs --worktree                # Pick a profile, then start in a new worktree
 
 In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
 
+**Worktrees.** Switches follow Claude’s current Git checkout, including moves between worktrees under `.claude/worktrees/` and returns to the main checkout. If the switcher can’t verify the checkout, it leaves the chat running. If the worktree moves or disappears during exit, it stops before relaunching. Check the checkout and use `cs NAME -r` there to resume manually.
+
 ## Claude account prompts
 
 Confirm once with **Copy this chat & switch** or **Copy & switch** for a group. Review the destination and the selected chats first. The destination account can see the saved history, including file contents Claude read. Use only accounts authorized to share that information.

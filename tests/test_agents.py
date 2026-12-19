@@ -32,7 +32,7 @@ if not codex:
     (path / "sessions").mkdir(exist_ok=True)
     (path / "projects/test").mkdir(exist_ok=True)
     (path / "projects/test" / (sid + ".jsonl")).write_text("{}")
-    record = dict(pid=os.getpid(), kind="interactive", entrypoint="cli", status="idle", sessionId=sid)
+    record = dict(pid=os.getpid(), kind="interactive", entrypoint="cli", status="idle", sessionId=sid, cwd=os.getcwd())
     (path / "sessions" / (str(os.getpid()) + ".json")).write_text(json.dumps(record))
 with (home / "launches").open("a") as log:
     print(json.dumps([str(path.relative_to(home)), sys.argv[1:]]), file=log)
@@ -195,22 +195,56 @@ else:
         self.assertEqual(launches[1], ["--resume", first["id"], "--model", "test", "--fork-session"])
         self.assertEqual(launches[2], ["--resume", second["id"], "--model", "test"])
 
-    def test_worktree_chats_return_to_the_same_worktree(self):
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.home, env=self.env, capture_output=True, check=True)
+
+    def setup_worktrees(self):
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.git("init", "-b", "main")
+        self.git("-c", "user.name=Tester", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
         self.setup_work_login()
+        binary = self.home / ".local/bin/claude"
+        enter = '''
+    import subprocess
+    trees = home / ".claude/worktrees"
+    for i, arg in enumerate(sys.argv):
+        if arg in ("-w", "--worktree") or arg.startswith("--worktree="):
+            name = arg.split("=", 1)[1] if "=" in arg else sys.argv[i + 1]
+            tree = trees / name.replace("/", "+")
+            if not tree.exists():
+                subprocess.run(["git", "worktree", "add", "--detach", str(tree)], check=True)
+            os.chdir(tree)
+    if "--resume" not in sys.argv and "MOVE_TO" in os.environ:
+        os.chdir(trees / os.environ["MOVE_TO"] if os.environ["MOVE_TO"] else home)
+    if os.getenv("MOVE_ON_EXIT"):
+        import signal
+        def move_on_exit(*_):
+            Path.cwd().rename(trees / "gone")
+            sys.exit()
+        signal.signal(signal.SIGTERM, move_on_exit)
+'''
+        binary.write_text(binary.read_text().replace("    record = ", enter + "    record = ", 1))
+
+    def approved_copy(self, first, check=True):
         identity = json.dumps(["work@example.org", "user-1", "org-1"]).encode()
         key = "claude:" + hashlib.sha256(identity).hexdigest()
+        return self.query("copy", key, str(first["pid"]), first["id"], "work", check=check)
+
+    def test_worktree_chats_return_to_the_same_worktree(self):
+        self.setup_worktrees()
         self.launch("--worktree", "--model", "test")
         os.write(self.master, b"default\n")
         first = self.wait_profile("default", 1)
-        self.query("copy", key, str(first["pid"]), first["id"], "work")
+        self.approved_copy(first)
         self.wait_profile("work", 2)
         launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
         name = launches[0][1]
         self.assertRegex(name, "^cs-[0-9a-f]{8}$")
         self.assertEqual(launches[0], ["--worktree", name, "--model", "test"])
-        self.assertEqual(launches[1], ["--resume", first["id"], "--worktree", name, "--model", "test", "--fork-session"])
+        self.assertEqual(launches[1], ["--resume", first["id"], "--model", "test", "--worktree", name, "--fork-session"])
 
     def test_worktree_names_are_kept(self):
+        self.setup_worktrees()
         for options in (["--worktree", "fix"], ["-w", "fix"], ["--worktree=fix"]):
             with self.subTest(options=options):
                 (self.home / "launches").unlink(missing_ok=True)
@@ -219,8 +253,85 @@ else:
                 self.query(str(first["pid"]), first["id"], "work")
                 self.wait_profile("work", 2)
                 launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
-                self.assertEqual(launches, [options, ["--resume", first["id"], *options]])
+                self.assertEqual(launches, [options, ["--resume", first["id"], "--worktree", "fix"]])
                 self.close()
+
+    def test_resume_follows_the_live_worktree_when_both_still_exist(self):
+        self.setup_worktrees()
+        self.git("worktree", "add", "--detach", ".claude/worktrees/B")
+        self.env["MOVE_TO"] = "B"
+        self.launch("default", "-w", "A")
+        first = self.wait_profile("default", 1)
+        self.query(str(first["pid"]), first["id"], "work")
+        self.wait_profile("work", 2)
+        args = json.loads((self.home / "launches").read_text().splitlines()[1])[1]
+        self.assertEqual(args, ["--resume", first["id"], "--worktree", "B"])
+
+    def test_copy_follows_the_live_worktree_even_after_the_original_was_removed(self):
+        self.setup_worktrees()
+        self.git("worktree", "add", "--detach", ".claude/worktrees/feature+B")
+        self.env["MOVE_TO"] = "feature+B"
+        self.launch("default", "-w", "A")
+        first = self.wait_profile("default", 1)
+        self.git("worktree", "remove", ".claude/worktrees/A")
+        self.approved_copy(first)
+        self.wait_profile("work", 2)
+        args = json.loads((self.home / "launches").read_text().splitlines()[1])[1]
+        self.assertEqual(args, ["--resume", first["id"], "--worktree", "feature/B", "--fork-session"])
+        self.assertFalse((self.home / ".claude/worktrees/A").exists())
+
+    def test_copy_after_exiting_a_worktree_stays_in_main(self):
+        self.setup_worktrees()
+        self.env["MOVE_TO"] = ""
+        self.launch("default", "--worktree=A")
+        first = self.wait_profile("default", 1)
+        self.git("worktree", "remove", ".claude/worktrees/A")
+        self.approved_copy(first)
+        self.wait_profile("work", 2)
+        args = json.loads((self.home / "launches").read_text().splitlines()[1])[1]
+        self.assertEqual(args, ["--resume", first["id"], "--fork-session"])
+        self.assertFalse((self.home / ".claude/worktrees/A").exists())
+
+    def test_copy_after_entering_a_worktree_from_a_regular_launch(self):
+        self.setup_worktrees()
+        self.git("worktree", "add", "--detach", ".claude/worktrees/B")
+        self.env["MOVE_TO"] = "B"
+        self.launch("default")
+        first = self.wait_profile("default", 1)
+        self.approved_copy(first)
+        self.wait_profile("work", 2)
+        args = json.loads((self.home / "launches").read_text().splitlines()[1])[1]
+        self.assertEqual(args, ["--resume", first["id"], "--worktree", "B", "--fork-session"])
+
+    def test_stale_worktree_record_keeps_the_original_child_running(self):
+        self.setup_worktrees()
+        self.launch("default", "-w", "A")
+        first = self.wait_profile("default", 1)
+        record = self.home / ".claude/sessions" / (str(first["pid"]) + ".json")
+        record.write_text(json.dumps(dict(json.loads(record.read_text()), cwd=str(self.home))))
+        self.assertFalse(self.approved_copy(first, check=False))
+        self.assertEqual(self.query()["pid"], first["pid"])
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
+
+    def test_another_repository_in_the_worktree_folder_is_not_a_valid_destination(self):
+        self.setup_worktrees()
+        self.git("init", ".claude/worktrees/foreign")
+        self.env["MOVE_TO"] = "foreign"
+        self.launch("default", "-w", "A")
+        first = self.wait_profile("default", 1)
+        self.assertFalse(self.approved_copy(first, check=False))
+        self.assertEqual(self.query()["pid"], first["pid"])
+
+    def test_moved_worktree_during_exit_is_not_recreated(self):
+        self.setup_worktrees()
+        self.env["MOVE_ON_EXIT"] = "1"
+        self.launch("default", "-w", "A")
+        first = self.wait_profile("default", 1)
+        self.approved_copy(first)
+        self.assertNotEqual(self.agent.wait(timeout=5), 0)
+        self.assertIn("worktree changed", self.agent.stderr.read().decode())
+        self.assertFalse((self.home / ".claude/worktrees/A").exists())
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
 
     def test_email_only_receipt_keeps_the_native_account_dialog(self):
         binary = self.home / ".local/bin/claude"
