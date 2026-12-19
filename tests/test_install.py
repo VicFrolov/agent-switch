@@ -111,6 +111,46 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(len(checks.read_text().splitlines()), 2)
         self.assertFalse(state.exists())
 
+    def test_background_installer_requires_a_trusted_tag_on_the_exact_commit(self):
+        self.run_install()
+        cs = self.bin / "cs"
+        source = self.home / "upstream"
+        source.mkdir()
+        env = dict(self.env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
+                   GIT_CONFIG_VALUE_0="https://github.com/VicFrolov/agent-switch.git", GIT_ALLOW_PROTOCOL="file")
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                           cwd=source, env=env, capture_output=True, check=True)
+        git("init", "-b", "main")
+        (source / "claude-switch").write_text('VERSION = "99.0.1"\n')
+        marker = self.home / "installed"
+        (source / "install.sh").write_text('echo ok > "$HOME/installed"\n')
+        git("add", ".")
+        git("commit", "-m", "fixture")
+        def check():
+            (self.state / "auto-update.json").write_text('{"checked":0}')
+            subprocess.run([cs, "_auto_update"], cwd=self.home, env=env, check=True)
+            return json.loads((self.state / "auto-update.json").read_text())["result"]
+        subprocess.run([cs, "auto-update", "on"], env=env, check=True, capture_output=True)
+        self.assertIn("available", check())
+        self.assertFalse(marker.exists())
+        allowed = self.home / ".config/claude-switch/allowed_signers"
+        allowed.write_text("")
+        self.assertIn("No signed", check())
+        self.assertFalse(marker.exists())
+        key = self.home / "test-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], env=env, check=True)
+        git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "tag", "-s", "v99.0.1", "-m", "test")
+        self.assertIn("Untrusted", check())
+        self.assertFalse(marker.exists())
+        allowed.write_text("test@example.org " + key.with_suffix(".pub").read_text())
+        self.assertEqual(check(), "Installed 99.0.1")
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        git("commit", "--allow-empty", "-m", "unsigned later commit")
+        self.assertIn("No signed", check())
+        self.assertFalse(marker.exists())
+
     def test_repeat_install_reloads_even_if_already_current(self):
         (self.bin / "rex").write_text('#!/bin/sh\necho "$@" >> "$HOME/rex-calls"\n')
         self.run_install()

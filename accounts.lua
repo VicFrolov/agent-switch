@@ -148,7 +148,7 @@ local function switch_claude(id, proc, state, choice, fresh, key)
   if not state.idle then error("Claude is busy. Wait for the prompt and try again.", 0) end
   local selection = {tostring(state.pid), state.id, choice}
   if fresh and state.canStartFresh then table.insert(selection, 1, "fresh") end
-  if not fresh and key and state.canCopyChat then
+  if not fresh and key and state.canCopyOrganization then
     selection = {"copy", key, tostring(state.pid), state.id, choice}
   end
   local result = accounts(id, proc, unpack(selection))
@@ -253,6 +253,14 @@ local icons = {
   pane = "rectangle", session = "rectangle.split.2x1", rex = "square.stack", connected = "desktopcomputer",
   split = "rectangle.split.2x1", handoff = "doc.on.clipboard", paste = "terminal", manual = "terminal",
 }
+local function verify_destination(state, name, key)
+  for _, profile in ipairs(state.profiles) do
+    if profile.name == name and profile.identity and profile.identity ~= (key or "") then
+      error("The destination login or organization changed. Reopen Agent Accounts.", 0)
+    end
+  end
+end
+
 local function choose_scope(id, proc, state, name, previous)
   local is_codex = name:sub(1, 6) == "codex:"
   local agent = is_codex and "Codex" or "Claude"
@@ -271,6 +279,7 @@ local function choose_scope(id, proc, state, name, previous)
     or "Save drafts first. When idle, Claude copies the selected histories and files it read to this account."
   if not changing_agent then
     ok, plans = pcall(invoke, {cli, "_scopes", id, rex.session.view{}.session_id, name})
+    if ok then verify_destination(state, name, plans.pane.expected_key) end
     if not same then
       if is_claude_switch then
         local text = "From " .. state.profile .. " to " .. name .. " when idle. Includes files Claude read. Unsent text is lost."
@@ -351,6 +360,7 @@ local function choose_scope(id, proc, state, name, previous)
   end
   if action == "session" or action == "rex" or action == "connected" then
     local plan = action == "connected" and invoke({cli, "_group", "connected", id, name}) or plans[action]
+    verify_destination(state, name, plan.expected_key)
     local decision, selected = review(plan, name, note, pick, id)
     if decision == "back" then return choose_scope(id, proc, state, name, action) end
     if #plan.rows == 0 or plan.available == false or decision ~= "yes" then return end
@@ -378,7 +388,7 @@ local function choose_scope(id, proc, state, name, previous)
     local current = verify_chat(id, proc, state)
     if is_claude_switch then
       if blank and not current.idle then error("Claude is busy. Open the picker again.", 0) end
-      if current.can_queue and (not current.idle or (not blank and not current.canCopyChat and ok)) then
+      if current.can_queue and (not current.idle or (not blank and not current.canCopyOrganization and ok)) then
         if not ok then error(plans, 0) end
         local row = plans.pane.rows[1]
         if not row or row.child ~= state.pid or row.chat ~= state.id then error("The chat changed. Choose again.", 0) end
@@ -520,6 +530,7 @@ local function remote_accounts(ctx)
   local function status(op, token) return call{op = op, anchor = state.anchor, token = token} end
   local function select_account(name)
     local options = call{op = "options", anchor = state.anchor, target = name}
+    if not options.issue then verify_destination(state, name, options.key) end
     if options.issue then
       local fix = question{title = title(name), items = {
         {id = "back", title = options.issue, subtitle = "Back to accounts"},

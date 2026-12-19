@@ -105,6 +105,13 @@ class AgentTests(unittest.TestCase):
             time.sleep(.04)
         self.fail(f"{name} did not start, launcher exit {self.agent.poll()}")
 
+    def setup_work_login(self):
+        account = dict(emailAddress="work@example.org", accountUuid="user-1", organizationUuid="org-1")
+        path = self.home / ".local/state/claude-switch/profiles/work/.claude.json"
+        path.write_text(json.dumps(dict(oauthAccount=account)))
+        (self.home / ".local/bin/claude").write_text(PROVIDER.replace(
+            '"loggedIn": True', '"loggedIn": True, "email": "work@example.org", "orgId": "org-1"'))
+
     def test_two_macs_preview_then_resume_each_local_chat(self):
         remote = AgentTests()
         remote.setUp()
@@ -145,7 +152,7 @@ else:
             binary = host.home / ".local/bin"
             (binary / "rex").write_text(router)
             (binary / "rex").chmod(0o700)
-            (binary / "claude").write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
+            host.setup_work_login()
             host.launch("default")
             (host.home / "launcher").write_text(str(host.agent.pid))
             before.append(host.wait_profile("default", 1)["id"])
@@ -169,9 +176,9 @@ else:
 
     def test_only_approved_switches_suppress_the_dialog_and_fork_the_exact_chat(self):
         self.env["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] = "1"
-        binary = self.home / ".local/bin/claude"
-        binary.write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
-        key = hashlib.sha256(b"work@example.org").hexdigest()
+        self.setup_work_login()
+        identity = json.dumps(["work@example.org", "user-1", "org-1"]).encode()
+        key = "claude:" + hashlib.sha256(identity).hexdigest()
         self.launch("default", "--model", "test")
         first = self.wait_profile("default", 1)
         selection = [str(first["pid"]), first["id"], "work"]
@@ -187,6 +194,15 @@ else:
         launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
         self.assertEqual(launches[1], ["--resume", first["id"], "--model", "test", "--fork-session"])
         self.assertEqual(launches[2], ["--resume", second["id"], "--model", "test"])
+
+    def test_email_only_receipt_keeps_the_native_account_dialog(self):
+        binary = self.home / ".local/bin/claude"
+        binary.write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
+        self.launch("default")
+        first = self.wait_profile("default", 1)
+        self.query("copy", hashlib.sha256(b"work@example.org").hexdigest(), str(first["pid"]), first["id"], "work")
+        self.assertEqual(self.wait_profile("work", 2)["id"], first["id"])
+        self.assertEqual(json.loads((self.home / "launches").read_text().splitlines()[1])[1], ["--resume", first["id"]])
 
     def test_installed_launcher_attributes_usage_to_each_profile_after_resume(self):
         installed = self.home / ".local/bin/claude-switch"

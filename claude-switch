@@ -201,11 +201,30 @@ def names():
     return ["default"] + saved_profiles(PROFILES)
 
 
-def claude_email(name):
+def claude_identity(name, login=None):
     path = HOME / ".claude.json" if name == "default" else folder(name) / ".claude.json"
     account = read_json(path).get("oauthAccount")
-    email = account.get("emailAddress") if isinstance(account, dict) else None
-    return clean(email).strip() if isinstance(email, str) else ""
+    if not isinstance(account, dict):
+        account = {}
+    saved = account.get("emailAddress")
+    email = clean(saved).strip() if isinstance(saved, str) else ""
+    user, org = account.get("accountUuid"), account.get("organizationUuid")
+    if login is not None:
+        actual = login.get("email")
+        if email and account_key(email) != account_key(actual):
+            raise Problem("Destination login changed. Review the switch again.")
+        if not login.get("orgId") or not email:
+            return email, account_key(actual)
+        if org and any(login.get(k) and login[k] != org for k in ("orgId", "storedLoginOrganizationUuid")):
+            raise Problem("Claude organization changed. Review the switch again.")
+    if not account_key(email) or not all(isinstance(value, str) and value.strip() for value in (user, org)):
+        return email, account_key(email)
+    identity = json.dumps([email.casefold(), user, org]).encode()
+    return email, "claude:" + hashlib.sha256(identity).hexdigest()
+
+
+def claude_email(name):
+    return claude_identity(name)[0]
 
 
 def label(name):
@@ -395,7 +414,7 @@ def handoff():
     if not Path(item["cwd"]).samefile(Path.cwd()):
         raise Problem("Return to the original working directory before running cs resume.")
     target = item["target"]
-    key = account_key(check_login(target).get("email"))
+    _, key = claude_identity(target, check_login(target))
     args = resume_args(sid)
     if not args:
         raise Problem("No transcript was saved. Use cs to start a new conversation.")
@@ -1252,10 +1271,17 @@ def scope_plans(anchor, session, target):
 
 def profiles():
     duplicates = duplicate_logins()
-    rows = [{"name": n, "email": label(n), **usage(n)} for n in names() + codex_names()]
-    for row in rows:
-        if row["name"] in duplicates:
-            row["duplicate"] = duplicates[row["name"]]
+    rows = []
+    for name in names() + codex_names():
+        row = dict(name=name, **usage(name))
+        if codex(name):
+            row["email"] = label(name)
+        else:
+            email, key = claude_identity(name)
+            row.update(email=email or "Sign in with cs login " + name, identity=key or "")
+        if name in duplicates:
+            row["duplicate"] = duplicates[name]
+        rows.append(row)
     return rows
 
 
@@ -1328,7 +1354,7 @@ def request(server, name, pid, queued, copied_from):
             current["can_queue"] = True
             if not codex(name):
                 current["canStartFresh"] = True
-                current["canCopyChat"] = True
+                current["canCopyOrganization"] = True
                 if copied_from:
                     current["copiedFrom"] = copied_from
             current["launcherVersion"] = VERSION
@@ -1348,10 +1374,7 @@ def prepare(name, pid, current, target, *, fresh=False):
         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
     if target == name:
         raise Problem("This account is already active.")
-    key = account_key(check_login(target).get("email"))
-    expected = account_key(claude_email(target))
-    if expected and expected != key:
-        raise Problem("Destination login changed. Check cs list and try again.")
+    _, key = claude_identity(target, check_login(target))
     if fresh and resume_args(current["id"]):
         raise Problem("The chat now has messages. Review it again before switching.")
     if snapshot(name, pid) != current:
@@ -1446,8 +1469,11 @@ def interact(server, name, pid, master, saved, copied_from):
                         if queued:
                             input(f"  Press Enter, then /exit to start {choice} here. No chat is copied. ")
                     elif choice:
-                        if input(f"  Copy this chat and files Claude read from {name} to {choice}? [y/N] ").strip().lower() == "y":
+                        email, displayed = claude_identity(choice)
+                        if input(f"  Copy this chat and files Claude read from {name} to {choice} ({email})? [y/N] ").strip().lower() == "y":
                             key = prepare(name, pid, current, choice)
+                            if key != displayed:
+                                raise Problem("The destination changed. Choose again.")
                             target = (choice, current["id"], key)
         if not target and server in ready:
             target = request(server, name, pid, queued, copied_from)
@@ -1491,12 +1517,12 @@ def run(name, args, keep, *, copy_key=None):
                 env = codex_env(name)
                 title = label(name)
             else:
-                copying = copy_key and args[:1] == ["--resume"]
+                copying = copy_key and copy_key.startswith("claude:") and args[:1] == ["--resume"]
                 if name != "default" or copying:
                     login = check_login(name)
                 env = environment(name)
                 if copying:
-                    if account_key(login.get("email")) != copy_key:
+                    if claude_identity(name, login)[1] != copy_key:
                         raise Problem("Destination login changed. The saved chat was not copied.")
                     env[ACCOUNT_DIALOG] = "1"
                     copied_from = args[1]
@@ -1708,7 +1734,7 @@ def preview(scope, anchor, target):
 def plan_for(scope, target, rows):
     rows.sort(key=lambda row: row["launcher"])
     identities = [{k: v for k, v in row.items() if k != "status"} for row in rows]
-    key = None if codex(target) else account_key(claude_email(target))
+    key = None if codex(target) else claude_identity(target)[1]
     review = [scope, target, identities]
     if key:
         review.append(key)
@@ -1727,10 +1753,9 @@ def profile_key(name):
     if codex(name):
         if any(os.getenv(key) for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")):
             raise Problem("Could not verify Codex with a provider override.")
-        email = codex_usage(name, identity=True)
+        key = account_key(codex_usage(name, identity=True))
     else:
-        email = check_login(name, link=False).get("email")
-    key = account_key(email)
+        _, key = claude_identity(name, check_login(name, link=False))
     if not key:
         raise Problem(f"Could not verify the account. Run cs login {name}.")
     return key
@@ -1917,7 +1942,8 @@ def panel_request(request, session, block):
 
 def panel_profiles():
     # Keep email addresses, session metadata and credentials on the host.
-    return [dict(name=name, **usage(name)) for name in names() + codex_names()]
+    return [dict(name=name, identity=claude_identity(name)[1] or "", **usage(name)) for name in names()] + [
+        dict(name=name, **usage(name)) for name in codex_names()]
 
 
 def viewer(data):
@@ -2162,7 +2188,7 @@ def advance(row, target, cancel=False, expected_key=None):
     selection = [str(row["child"]), row["chat"], target]
     if row.get("fresh") and state.get("canStartFresh"):
         selection.insert(0, "fresh")
-    elif saved and expected_key and state.get("canCopyChat"):
+    elif saved and expected_key and state.get("canCopyOrganization"):
         selection[:0] = ["copy", expected_key]
     contact(launcher, channel, selection)
     row["check_until"] = time.time() + 90
@@ -2396,7 +2422,7 @@ def groups(args):
                     job = group_status(token=job["token"])
             elif args[1] == "connected":
                 job = dict(available=bool(job["peers"]), target=job["target"], rows=job["rows"],
-                           stamp=job["stamp"], notes=job["notes"])
+                           stamp=job["stamp"], notes=job["notes"], expected_key=job["key"])
         print(json.dumps(job))
     elif args in (["--status"], ["--cancel"]):
         show_batch(group_status(args == ["--cancel"]))
@@ -2416,6 +2442,22 @@ AUTO_UPDATE = ROOT / "auto-update.json"
 AUTO_ENABLED = ROOT / "auto-update.enabled"
 
 
+def verify_release(checkout, version, signers):
+    tag = "refs/tags/v" + version
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=checkout, capture_output=True, timeout=15)
+    head = git("rev-parse", "--verify", "HEAD")
+    release = git("cat-file", "tag", tag)
+    header = b"object " + head.stdout.strip() + b"\ntype commit\ntag v" + version.encode() + b"\n"
+    if head.returncode or release.returncode or not release.stdout.startswith(header):
+        raise Problem(f"No signed v{version} tag for this commit. Nothing installed.")
+    verified = git("-c", f"gpg.ssh.allowedSignersFile={signers}", "-c", "gpg.minTrustLevel=fully",
+                   "-c", "gpg.openpgp.program=/usr/bin/false", "-c", "gpg.x509.program=/usr/bin/false",
+                   "verify-tag", tag)
+    if verified.returncode:
+        raise Problem(f"Untrusted release signature for v{version}. Nothing installed.")
+
+
 def update_install(automatic=False):
     if not shutil.which("git"):
         raise Problem("Install Git first, then run cs update.")
@@ -2431,14 +2473,16 @@ def update_install(automatic=False):
             raise Problem("Open a shell with Rex on PATH to update the picker too.")
     with tempfile.TemporaryDirectory(prefix="agent-switch-") as tmp:
         checkout = Path(tmp) / "repo"
-        clone = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "main",
+        clone = subprocess.run(["git", "clone", "--quiet", "--no-checkout", "--depth", "1", "--branch", "main",
                                 "--single-branch", "--", UPDATE_URL, str(checkout)], cwd=tmp, timeout=90)
         if clone.returncode:
             raise Problem("Download failed. Check network and access to VicFrolov/agent-switch.")
-        version = re.search(r'^VERSION = "(\d+\.\d+\.\d+)"$', (checkout / "claude-switch").read_text(), re.M)
+        source = subprocess.run(["git", "cat-file", "blob", "HEAD:claude-switch"], cwd=checkout,
+                                capture_output=True, timeout=15)
+        version = re.search(rb'^VERSION = "(\d+\.\d+\.\d+)"$', source.stdout, re.M)
         if not version:
             raise Problem("Downloaded version is unknown. Nothing installed.")
-        latest = version[1]
+        latest = version[1].decode()
         current = tuple(map(int, VERSION.split(".")))
         candidate = tuple(map(int, latest.split(".")))
         if automatic and (candidate == current or not AUTO_ENABLED.is_file()):
@@ -2446,6 +2490,15 @@ def update_install(automatic=False):
         if candidate < current:
             print(f"Installed {VERSION} is newer than main ({latest}). Keeping it.")
             return "Newer local build"
+        signers = config / "claude-switch/allowed_signers"
+        if signers.exists() or signers.is_symlink():
+            verify_release(checkout, latest, signers)
+        elif automatic:
+            return f"Version {latest} available · Run cs update to install manually"
+        if automatic and not AUTO_ENABLED.is_file():
+            return "Disabled"
+        if subprocess.call(["git", "checkout", "--quiet", "--detach", "HEAD"], cwd=checkout, timeout=30):
+            raise Problem("Could not check out the update. Nothing installed.")
         if subprocess.call(["/bin/sh", "./install.sh", *options], cwd=checkout):
             raise Problem("Update failed. Check the installer output above.")
         print(f"Agent Switch {latest} installed. New chats use the updated launcher.")
@@ -2461,7 +2514,7 @@ def auto_update(option, *, panel=False):
             AUTO_UPDATE.unlink(missing_ok=True)
             write_json(AUTO_ENABLED, True)
         if not panel:
-            print("This Mac will install newer builds from GitHub main on use, at most daily.")
+            print("Daily checks enabled. Automatic installation requires a trusted SSH release signer.")
     elif option != "status":
         raise Problem("Use cs auto-update on, off or status.")
     enabled = AUTO_ENABLED.is_file()

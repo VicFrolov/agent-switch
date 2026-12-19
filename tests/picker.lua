@@ -154,6 +154,7 @@ accounts()
 local function open(initial, ...)
   state = initial
   state.profiles = {{name = "default", usage = "5h 70% used", duplicate = initial.duplicate}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
+  state.profiles[2].identity = initial.displayed
   questions, responses = {}, {...}
   command, focused, split, paste = nil, nil, nil, nil
   action({session_id = "session", block_id = here})
@@ -174,7 +175,7 @@ local function open(initial, ...)
   assert(#responses == 0)
 end
 
-local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true, canCopyChat = true}
+local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true, canCopyOrganization = true}
 local codex = {profile = "codex:default", agent = "codex", pid = 9, can_queue = true}
 claude.duplicate = "personal"
 open(claude, "default")
@@ -185,10 +186,14 @@ open(claude, "personal")
 assert(not command)
 open(claude, "personal", "pane")
 assert(command[5] == "copy" and command[6] == "verified" and command[7] == "9" and command[8] == "chat" and command[9] == "personal" and not split)
-claude.canCopyChat = nil
+claude.displayed = "prior-login"
+local matched, issue = pcall(open, claude, "personal", "pane")
+assert(not matched and issue:find("organization changed") and not command)
+claude.displayed = nil
+claude.canCopyOrganization = nil
 open(claude, "personal", "pane")
 assert(command[3] == "pane" and command[6] == "preview")
-claude.canCopyChat = true
+claude.canCopyOrganization = true
 open(claude, "codex:default")
 assert(#questions[2].items == 2 and questions[2].items[1].id == "split")
 assert(questions[2].items[2].subtitle:find("stays with Claude"))
@@ -373,7 +378,7 @@ assert(host_action(target, {op = "group", request = '{"op":"preview","host":"hos
 assert(not pcall(host_action, target, {op = "group", request = '{"op":"preview","host":"other"}'}))
 
 -- A remote picker renders on the viewer. Only the host can act on a chat.
-local sent, response, approved = {}, {"work", "pane", "yes"}, false
+local sent, response, approved, displayed = {}, {"work", "pane", "yes"}, false, "verified"
 split = nil
 stub.exec = function(argv, opts)
   local input = rex.json.decode(opts.stdin)
@@ -388,7 +393,7 @@ stub.exec = function(argv, opts)
   table.insert(sent, request.op)
   local data
   if request.op == "open" then
-    data = {host = "server-id", anchor = "pane", profile = "default", profiles = {{name="work"}}, scopes = {}}
+    data = {host = "server-id", anchor = "pane", profile = "default", profiles = {{name="work",identity=displayed}}, scopes = {}}
   elseif request.op == "options" then
     assert(input.route.host == "server-id" and request.anchor == "pane" and request.target == "work")
     local plan = {stamp = "checked", rows = {{source = "default", place = "Pane", status = "idle"}}}
@@ -404,6 +409,9 @@ assert(table.concat(sent, ",") == "open,options,switch" and not split)
 sent, response, approved = {}, {"work", "pane", ""}, false
 action(remote)
 assert(table.concat(sent, ",") == "open,options" and not split)
+sent, response, displayed = {}, {"work", "pane", "yes"}, "prior-login"
+local matchedRemote, failure = pcall(action, remote)
+assert(not matchedRemote and failure:find("organization changed") and table.concat(sent, ",") == "open,options")
 
 -- A native picker runs outside the shortcut deadline. The remote target is data for the viewer.
 installed = true

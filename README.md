@@ -8,7 +8,7 @@ Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS termi
 
 Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts**. Check [usage and reset times](docs/guide.md#account-usage), then pick an account. ✓ marks the active one.
 
-**Using two Macs?** The panel names the Mac hosting your chat. **Check Macs** compares logins. A missing profile only affects that Mac. To switch across Macs, match the agent, nickname and signed-in email. [How it works](docs/guide.md#remote-rex-sessions)
+**Using two Macs?** The panel names the Mac hosting your chat. **Check Macs** compares logins. A missing profile only affects that Mac. To switch across Macs, match the agent, nickname, login and Claude organization. [How it works](docs/guide.md#remote-rex-sessions)
 
 **Where did my Claude tokens go?** Click the chart beside a Claude account or highlight it and press **⌘U**. [Explore sessions, agents and activity](docs/guide.md#claude-token-breakdown) on this Mac without switching.
 
@@ -17,7 +17,7 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 | Here | **Copy this chat & switch** for Claude or **Switch just this pane** for Codex |
 | One Rex session | **Review 2 chats in this session** |
 | All local Rex sessions | **Review 3 chats on this Mac** |
-| [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile nickname and email on each Mac |
+| [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile and login on each Mac |
 
 **Review** groups panes by Rex session and Mac. All eligible panes in that scope start checked. Click **Only** beside a session to select it alone, or adjust individual checkboxes. Confirm with **⌘Return**. [See the panel](docs/guide.md#switch-multiple-chats)
 
@@ -59,6 +59,6 @@ cd agent-switch
 ./install.sh
 ```
 
-Open a new shell. Update each Mac with `cs update`. To opt in to [automatic updates](docs/guide.md#update) from GitHub main, click the version in the native picker or run `cs auto-update on`. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
+Open a new shell. Update each Mac with `cs update`. Turn on [daily checks](docs/guide.md#update) with `cs auto-update on`. Background installs require a trusted release signature. For versions before 0.8, run `git pull --ff-only && ./install.sh` once in the original clone.
 
 [Full guide](docs/guide.md) · [Uninstall](docs/guide.md#uninstall) · [MIT license](LICENSE)

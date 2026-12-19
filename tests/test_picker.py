@@ -196,6 +196,32 @@ class PickerTests(unittest.TestCase):
                 self.assertEqual(cli["advance"](row, target, expected_key="approved"),
                                  "skipped · destination login changed")
 
+    def test_same_email_cannot_move_a_copy_to_another_organization_or_account(self):
+        cli = self.cli["advance"].__globals__
+        account = dict(emailAddress="work@example.org", accountUuid="user-1", organizationUuid="org-1")
+        path = self.other / ".claude.json"
+        path.write_text(json.dumps(dict(oauthAccount=account)))
+        login = dict(email="work@example.org", orgId="org-1")
+        row = dict(launcher=1, channel="here", source="default", child=3, chat="original", status="idle")
+        def contact(pid, channel, selection, timeout):
+            self.assertEqual(selection, [])
+            return dict(profile="default", pid=3, id="original", idle=True)
+        with patch.dict(cli, contact=contact, check_login=lambda *a, **kw: login):
+            reviewed = cli["plan_for"]("pane", "work", [row])
+            key = reviewed["expected_key"]
+            self.assertEqual(key, cli["profile_key"]("work"))
+            self.assertTrue(key.startswith("claude:"))
+            with patch.dict(login, orgId="org-2"), self.assertRaisesRegex(cli["Problem"], "organization"):
+                cli["profile_key"]("work")
+            for change in (dict(organizationUuid="org-2"), dict(accountUuid="user-2")):
+                path.write_text(json.dumps(dict(oauthAccount=dict(account, **change))))
+                login["orgId"] = change.get("organizationUuid", "org-1")
+                self.assertNotEqual(reviewed["stamp"], cli["plan_for"]("pane", "work", [row])["stamp"])
+                self.assertIn("login changed", cli["advance"](row, "work", expected_key=key))
+            result = json.dumps(cli["panel_profiles"]())
+            for value in ("work@example.org", "user-2", "org-1"):
+                self.assertNotIn(value, result)
+
     def test_reloaded_launcher_only_accepts_the_exact_pending_copy(self):
         cli = self.cli["restart_copy_key"].__globals__
         row = dict(channel="here", launcher=os.getpid(), chat="original", status="requested",

@@ -29,7 +29,9 @@ Run `cs update` in a shell on each Mac. It downloads the main branch from [VicFr
 
 For an older release without this command, run `git pull --ff-only && ./install.sh` in the clone once. Reuse your original installation flags. If a saved profile uses a command name, use `cs --update`, `cs --auto-update` or `cs --doctor`.
 
-**Automatic updates are optional and off by default.** Click the version in the native picker and enable **Auto-update this Mac**, or run `cs auto-update on` in a shell. Each Mac checks independently on use, at most once every 24 hours. The switch installs newer versions from GitHub main in the background. Enable it only if you trust that repository to run its installer without further confirmation. Use `cs auto-update status` to see the last result or `cs auto-update off` to stop future checks. No scheduled service runs while Agent Switch is idle.
+**Daily checks are off by default.** Click the version in the picker and enable **Check for updates daily**, or run `cs auto-update on`. Each Mac checks on use at most once every 24 hours. Use `cs auto-update status` for the result or `cs auto-update off` to stop checks.
+
+**Release verification.** Without a trusted signer, background checks only report available updates. Running `cs update` manually trusts the current GitHub main branch and runs its installer. To require signatures for both manual and automatic installs, put an independently verified release signer's public key in `~/.config/claude-switch/allowed_signers` using [Git's SSH allowed signers format](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgsshallowedSignersFile). The exact main commit must have an annotated, SSH-signed `vX.Y.Z` tag matching the version. If verification fails, nothing installs.
 
 **Different panes look out of date?** Reopen **⌘⇧A** after updating. Rex reloads the shortcut across sessions. The version button shows the viewing Mac’s picker, the remote host build and the current pane’s launcher when available. A remote chat shows that host’s accounts and cached usage. Click **Refresh** for a new reading. Run `cs doctor` in a shell on either Mac for a per-session report.
 
@@ -115,11 +117,11 @@ Install Agent Switch 0.10 or later on both Macs for the native remote picker. Co
 
 - **Check Macs** or `cs --check` compares saved profiles with your configured Rex hosts. A remote panel automatically compares the selected host with your Mac. Click the result to see missing profiles, different logins, sign-in problems and unreachable hosts. Use **Refresh** after signing in.
 - Single-chat, session and host choices only affect the Mac named in the panel. Review the affected panes before confirming. Adding an account, signing in or deliberately starting another chat opens a split.
-- **Review connected Macs** uses the viewing Mac's host list. Only profiles with the same agent, nickname and verified email can participate. A gap in a different profile is fine. Check the affected panes and any skips before confirming. From a shell, preview with `cs --switch work --scope connected --preview`, then omit `--preview` and answer **y** to confirm.
+- **Review connected Macs** uses the viewing Mac's host list. Use the same agent, nickname and login on each Mac. For Claude, select the same organization too. A gap in a different profile is fine. Check the affected panes and any skips before confirming. From a shell, preview with `cs --switch work --scope connected --preview`, then omit `--preview` and answer **y** to confirm.
 
 If the destination profile is missing, an updated host reports how many managed chats it skipped. Sign in on that host with the same nickname and email, then preview again. If the account already exists under another name, Agent Switch shows the nickname and leaves those chats alone.
 
-Agent Switch compares email hashes reported by the CLIs. Matching emails do not verify identical workspace access, plans or permissions. Rex carries profile names, usage readings, host and pane identifiers, switch requests and status. Credentials, transcripts and MCP connections stay on each Mac.
+Agent Switch compares fingerprints of signed-in email addresses. For Claude it also includes the account and organization IDs when available. A match does not verify identical workspace access, plans or permissions. Rex carries profile names, usage readings, host and pane identifiers, switch requests and status. Credentials, transcripts and MCP connections stay on each Mac.
 
 An older host or a viewer without the native panel can still use the numbered terminal picker. Press Return without a selection to close it. Updating and reloading the Rex configuration changes the shortcut for existing panes. Running chats keep their current launcher and environment until relaunched.
 
@@ -188,7 +190,7 @@ Agent Switch rechecks the destination login and uses [Claude’s session fork](h
 
 On [Claude Code 2.1.339+](https://github.com/anthropics/claude-code/releases/tag/v2.1.339), Agent Switch sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` only in the Claude process launched for an approved copy. The setting lasts for that process, including any manual account change inside it. Ordinary managed launches, manual resumes and fresh chats do not get the flag. Remove any old global export from `~/.zshrc` to restore Claude's usual behavior outside Agent Switch in new shells.
 
-A changed destination stops the switch. Older launchers or a profile without a verifiable email may still show Claude's account prompt. A dialog already on screen needs your response. Folder trust, tool permissions, MCP sign-ins and administrator policies remain in effect.
+A change of destination login or Claude organization stops the switch. Older launchers and profiles without a verifiable account and organization may still show Claude's own confirmation. A dialog already on screen needs your response. Folder trust, tool permissions, MCP sign-ins and administrator policies remain in effect.
 
 ## What carries over
 

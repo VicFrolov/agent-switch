@@ -463,9 +463,9 @@ struct Panel: View {
                                     }
                                 }
                                 Divider()
-                                Toggle("Auto-update this Mac", isOn: Binding(get: { autoUpdate }, set: saveAutoUpdate))
+                                Toggle("Check for updates daily", isOn: Binding(get: { autoUpdate }, set: saveAutoUpdate))
                                     .toggleStyle(.switch).disabled(savingUpdate)
-                                Text("Installs newer builds from GitHub main on use, at most daily. Enable separately on other Macs.")
+                                Text("Automatic installation requires a trusted SSH release signer. Run cs auto-update status to check for updates.")
                                     .font(.caption).foregroundStyle(.secondary)
                                 if updateError { Text("Couldn’t save. Try cs auto-update in a shell.").foregroundStyle(.orange) }
                             }.frame(width: 260, alignment: .leading).padding(15).fixedSize(horizontal: false, vertical: true)
