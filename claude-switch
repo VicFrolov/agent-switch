@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.3"
+VERSION = "0.11.4"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -53,6 +53,7 @@ cs --status                Show the latest queued switch
 cs --cancel                Cancel pending changes from that switch
 cs resume                  Finish a handoff from a pre-existing Rex chat
 cs NAME [options]          Start Claude with a profile, e.g. cs personal -r
+cs --worktree [NAME]       Pick a Claude profile and start in a Git worktree
 cs codex:default           Start Codex with your regular Codex home
 cs add codex:NAME          Sign in to a separate Codex home
 cs codex:NAME resume       Choose a saved chat in that Codex home
@@ -470,7 +471,7 @@ def inspect_pane(pid, block, selection, process="", timeout=12):
                 expected, sid, target = selection
                 if expected != pid or current["id"] != sid:
                     raise Problem("Claude changed sessions. Choose again.")
-                prepare(source, int(pid), current, target)
+                prepare(source, int(pid), current, target, managed=False)
                 path = folder(source) / "sessions" / f"{int(pid)}.json"
                 info = json.loads(path.read_text())
                 if info.get("sessionId") != sid:
@@ -1348,7 +1349,7 @@ def request(server, name, pid, queued, copied_from):
                     raise Problem("Claude changed sessions. Choose again.")
                 if queued:
                     raise Problem("Cancel the queued switch first.")
-                key = prepare(name, pid, current, target, fresh=fresh)
+                key, tree = prepare(name, pid, current, target, fresh=fresh)
                 if expected and key != expected:
                     raise Problem("Destination login changed. Review the switch again.")
             current["can_queue"] = True
@@ -1363,13 +1364,66 @@ def request(server, name, pid, queued, copied_from):
             conn.sendall(json.dumps(current).encode())
             queued[:] = pending_choice
             if target:
-                return target, "" if fresh else current["id"], expected
+                return target, "" if fresh else current["id"], expected, tree
         except (Problem, ValueError, TypeError, OSError) as error:
             with contextlib.suppress(OSError):
                 conn.sendall(json.dumps({"error": str(error)}).encode())
 
 
-def prepare(name, pid, current, target, *, fresh=False):
+def checkout(directory):
+    paths = subprocess.check_output(["git", "-C", directory, "rev-parse", "--path-format=absolute",
+                                     "--show-toplevel", "--git-common-dir"], stderr=subprocess.DEVNULL, timeout=2)
+    root, repo = os.fsdecode(paths).splitlines()
+    return Path(root).resolve(strict=True), Path(repo).resolve(strict=True)
+
+
+def worktree_args(tree):
+    if not tree:
+        return []
+    path, identity, repo = tree
+    try:
+        entries = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"],
+                                          stderr=subprocess.DEVNULL, timeout=2).split(b"\0")
+        if (b"worktree " + os.fsencode(path) in entries and path.resolve(strict=True) == path
+                and os.path.samestat(identity, path.stat()) and checkout(path) == (path, repo)):
+            return ["--worktree", path.name.replace("+", "/")]
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        pass
+    raise Problem("The worktree changed or disappeared. Check the checkout before resuming.")
+
+
+def active_worktree(name, pid):
+    # Claude can enter or leave a worktree without changing the session ID.
+    info = read_json(folder(name) / "sessions" / f"{pid}.json")
+    try:
+        directory = Path(info["cwd"])
+        if not directory.is_absolute():
+            raise ValueError
+        directory = directory.resolve(strict=True)
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/sbin/lsof", "-anP", "-p", str(pid), "-d", "cwd", "-Fp", "--", directory],
+                           capture_output=True, check=True, timeout=2)
+        elif not directory.samefile(f"/proc/{pid}/cwd"):
+            raise ValueError
+        if directory == Path.cwd():
+            return None
+        root, repo = checkout(Path.cwd())
+        active, current_repo = checkout(directory)
+        if current_repo != repo:
+            raise ValueError
+        if active == root:
+            return None
+        if (active.parent != root / ".claude/worktrees" or active.name.startswith(("-", "#"))
+                or any(part in ("", ".", "..") for part in active.name.split("+"))):
+            raise ValueError
+        tree = active, active.stat(), repo
+        worktree_args(tree)
+        return tree
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        raise Problem("Cannot verify Claude’s active checkout. Switch manually from that checkout.") from None
+
+
+def prepare(name, pid, current, target, *, fresh=False, managed=True):
     if not current["idle"]:
         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
     if target == name:
@@ -1377,9 +1431,10 @@ def prepare(name, pid, current, target, *, fresh=False):
     _, key = claude_identity(target, check_login(target))
     if fresh and resume_args(current["id"]):
         raise Problem("The chat now has messages. Review it again before switching.")
+    tree = active_worktree(name, pid) if managed else None
     if snapshot(name, pid) != current:
         raise Problem("Claude changed state. Wait for the prompt and try again.")
-    return key if not fresh else None
+    return (None if fresh else key), tree
 
 
 def choose(active=None, *, hosted=False):
@@ -1450,7 +1505,7 @@ def interact(server, name, pid, master, saved, copied_from):
         if master in ready:
             data = os.read(master, 65536)
             if not data:
-                return (queued[0], None, None) if queued else target
+                return (queued[0], None, None, None) if queued else target
             send(1, data)
         if 0 in ready:
             data = os.read(0, 65536)
@@ -1471,10 +1526,10 @@ def interact(server, name, pid, master, saved, copied_from):
                     elif choice:
                         email, displayed = claude_identity(choice)
                         if input(f"  Copy this chat and files Claude read from {name} to {choice} ({email})? [y/N] ").strip().lower() == "y":
-                            key = prepare(name, pid, current, choice)
+                            key, tree = prepare(name, pid, current, choice)
                             if key != displayed:
                                 raise Problem("The destination changed. Choose again.")
-                            target = (choice, current["id"], key)
+                            target = (choice, current["id"], key, tree)
         if not target and server in ready:
             target = request(server, name, pid, queued, copied_from)
         if target:
@@ -1507,11 +1562,12 @@ def run(name, args, keep, *, copy_key=None):
     original = installed.stat() if BLOCK and installed.is_file() and installed.resolve() == Path(__file__).resolve() else None
     if original and not copy_key and not codex(name):
         copy_key = restart_copy_key(name, args)
+    tree = None
     with control() as server:
         while True:
             # Only refresh the launcher between agents, after the previous child has exited.
             if original and installed.is_file() and not os.path.samestat(original, installed.stat()):
-                os.execv(installed, [str(installed), name, *args])
+                os.execv(installed, [str(installed), name, *args, *worktree_args(tree)])
             copied_from = None
             if codex(name):
                 env = codex_env(name)
@@ -1521,6 +1577,8 @@ def run(name, args, keep, *, copy_key=None):
                 if name != "default" or copying:
                     login = check_login(name)
                 env = environment(name)
+                if tree:
+                    args = [*args, *worktree_args(tree)]
                 if copying:
                     if claude_identity(name, login)[1] != copy_key:
                         raise Problem("Destination login changed. The saved chat was not copied.")
@@ -1554,7 +1612,7 @@ def run(name, args, keep, *, copy_key=None):
                     _, status = os.waitpid(pid, 0)
             if not switch:
                 return os.waitstatus_to_exitcode(status)
-            name, sid, copy_key = switch
+            name, sid, copy_key, tree = switch
             if sid is None:
                 # Start a separate agent only after a normal exit. Never replay the previous CLI flags.
                 if status != 0:
@@ -1569,6 +1627,15 @@ def run(name, args, keep, *, copy_key=None):
                 print("No saved messages in this chat. Opening a blank prompt.")
 
 
+def name_worktree(args):
+    args = list(args)
+    for i, arg in enumerate(args):
+        if arg in ("-w", "--worktree") and (i + 1 == len(args) or args[i + 1].startswith("-")):
+            args.insert(i + 1, "cs-" + uuid.uuid4().hex[:8])
+            break
+    return args
+
+
 def parse(args):
     # Only replay flags with persistent meaning. Never replay a first prompt or fork on switch.
     keep = []
@@ -1581,8 +1648,10 @@ def parse(args):
                 i += 1
         elif arg in ("-c", "--continue", "--fork-session"):
             i += 1
-        elif arg in ("--session-id", "-n", "--name") and i + 1 < len(args):
+        elif arg in ("--session-id", "-n", "--name", "-w", "--worktree") and i + 1 < len(args):
             i += 2
+        elif arg.startswith("--worktree="):
+            i += 1
         elif arg in ("--model", "--permission-mode", "--effort", "--agent", "--mcp-config",
                      "--plugin-dir", "--settings", "--add-dir", "--system-prompt",
                      "--system-prompt-file", "--append-system-prompt",
@@ -2635,7 +2704,8 @@ def main(args):
         return
     if implicit:
         args = args[1:]
-        keep = parse(args)
+        options = name_worktree(args)
+        keep = parse(options)
         sign_in = (args[:2] == ["auth", "login"] and not {"-h", "--help", "--console"}.intersection(args[2:])
                    and (len(names()) > 1 or claude_email("default")))
         if (keep is None and not sign_in) or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
@@ -2664,11 +2734,21 @@ def main(args):
     if implicit:
         if sign_in:
             return login_picker(args[2:])
-        return run("default", args, keep)
+        return run("default", options, keep)
     if not args:
         choice = choose()
         if choice:
             return run(choice, [], [])
+    elif args[0] in ("-w", "--worktree") or args[0].startswith("--worktree="):
+        options = name_worktree(args)
+        keep = parse(options)
+        if keep is None:
+            raise Problem("Unsupported launch options. Use cs --worktree [NAME] or plain claude.")
+        choice = choose()
+        if choice and codex(choice):
+            raise Problem("--worktree needs a Claude profile.")
+        if choice:
+            return run(choice, options, keep)
     elif args == ["resume"]:
         return handoff()
     elif args == ["list"]:
@@ -2775,10 +2855,11 @@ def main(args):
     elif args[0] in ("add", "login"):
         print(HELP)
     else:
-        keep = parse(args[1:])
+        options = name_worktree(args[1:])
+        keep = parse(options)
         if keep is None:
             raise Problem("Unsupported launch options. Use cs NAME --resume UUID or plain claude.")
-        return run(nickname(args[0]), args[1:], keep)
+        return run(nickname(args[0]), options, keep)
 
 
 if __name__ == "__main__":

@@ -180,9 +180,13 @@ cs personal -r               # Pick a saved Claude chat
 cs codex:work resume         # Pick a saved Codex chat for work
 cs codex:work -m MODEL       # Launch Codex with a specific model ID
 cs personal --model MODEL    # Launch Claude with a specific model ID
+cs personal --worktree NAME  # Start in a Git worktree and keep it across switches
+cs --worktree                # Pick a profile, then start in a new worktree
 ```
 
 In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
+
+**Worktrees.** Switches follow Claude’s current Git checkout, including moves between worktrees under `.claude/worktrees/` and returns to the main checkout. If the switcher can’t verify the checkout, it leaves the chat running. If the worktree moves or disappears during exit, it stops before relaunching. Check the checkout and use `cs NAME -r` there to resume manually.
 
 ## Claude account prompts
 
