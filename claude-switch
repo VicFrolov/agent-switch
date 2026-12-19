@@ -1471,7 +1471,9 @@ def parse(args):
         elif arg in ("--session-id", "-n", "--name") and i + 1 < len(args):
             i += 2
         elif arg in ("--model", "--permission-mode", "--effort", "--agent", "--mcp-config",
-                     "--plugin-dir", "--settings", "--add-dir") and i + 1 < len(args):
+                     "--plugin-dir", "--settings", "--add-dir", "--system-prompt",
+                     "--system-prompt-file", "--append-system-prompt",
+                     "--append-system-prompt-file") and i + 1 < len(args):
             keep.extend(args[i:i+2])
             i += 2
         elif arg in ("--strict-mcp-config", "--verbose", "--chrome", "--no-chrome", "--ide", "--brief"):
