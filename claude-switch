@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.3"
+VERSION = "0.11.4"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -1569,6 +1569,16 @@ def run(name, args, keep, *, copy_key=None):
                 print("No saved messages in this chat. Opening a blank prompt.")
 
 
+def name_worktree(args):
+    # A forked chat starts in the launch folder. A fixed name lets each switch return to the same worktree.
+    args = list(args)
+    for i, arg in enumerate(args):
+        if arg in ("-w", "--worktree") and (i + 1 == len(args) or args[i + 1].startswith("-")):
+            args.insert(i + 1, "cs-" + uuid.uuid4().hex[:8])
+            break
+    return args
+
+
 def parse(args):
     # Only replay flags with persistent meaning. Never replay a first prompt or fork on switch.
     keep = []
@@ -1586,9 +1596,12 @@ def parse(args):
         elif arg in ("--model", "--permission-mode", "--effort", "--agent", "--mcp-config",
                      "--plugin-dir", "--settings", "--add-dir", "--system-prompt",
                      "--system-prompt-file", "--append-system-prompt",
-                     "--append-system-prompt-file") and i + 1 < len(args):
+                     "--append-system-prompt-file", "-w", "--worktree") and i + 1 < len(args):
             keep.extend(args[i:i+2])
             i += 2
+        elif arg.startswith("--worktree="):
+            keep.append(arg)
+            i += 1
         elif arg in ("--strict-mcp-config", "--verbose", "--chrome", "--no-chrome", "--ide", "--brief"):
             keep.append(arg)
             i += 1
@@ -2635,7 +2648,8 @@ def main(args):
         return
     if implicit:
         args = args[1:]
-        keep = parse(args)
+        options = name_worktree(args)
+        keep = parse(options)
         sign_in = (args[:2] == ["auth", "login"] and not {"-h", "--help", "--console"}.intersection(args[2:])
                    and (len(names()) > 1 or claude_email("default")))
         if (keep is None and not sign_in) or not sys.stdin.isatty() or not sys.stdout.isatty() or any(
@@ -2664,11 +2678,21 @@ def main(args):
     if implicit:
         if sign_in:
             return login_picker(args[2:])
-        return run("default", args, keep)
+        return run("default", options, keep)
     if not args:
         choice = choose()
         if choice:
             return run(choice, [], [])
+    elif args[0] in ("-w", "--worktree") or args[0].startswith("--worktree="):
+        options = name_worktree(args)
+        keep = parse(options)
+        if keep is None:
+            raise Problem("Unsupported launch options. Use cs --worktree [NAME] or plain claude.")
+        choice = choose()
+        if choice and codex(choice):
+            raise Problem("--worktree needs a Claude profile.")
+        if choice:
+            return run(choice, options, keep)
     elif args == ["resume"]:
         return handoff()
     elif args == ["list"]:
@@ -2775,10 +2799,11 @@ def main(args):
     elif args[0] in ("add", "login"):
         print(HELP)
     else:
-        keep = parse(args[1:])
+        options = name_worktree(args[1:])
+        keep = parse(options)
         if keep is None:
             raise Problem("Unsupported launch options. Use cs NAME --resume UUID or plain claude.")
-        return run(nickname(args[0]), args[1:], keep)
+        return run(nickname(args[0]), options, keep)
 
 
 if __name__ == "__main__":

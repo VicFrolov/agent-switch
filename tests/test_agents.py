@@ -195,6 +195,33 @@ else:
         self.assertEqual(launches[1], ["--resume", first["id"], "--model", "test", "--fork-session"])
         self.assertEqual(launches[2], ["--resume", second["id"], "--model", "test"])
 
+    def test_worktree_chats_return_to_the_same_worktree(self):
+        self.setup_work_login()
+        identity = json.dumps(["work@example.org", "user-1", "org-1"]).encode()
+        key = "claude:" + hashlib.sha256(identity).hexdigest()
+        self.launch("--worktree", "--model", "test")
+        os.write(self.master, b"default\n")
+        first = self.wait_profile("default", 1)
+        self.query("copy", key, str(first["pid"]), first["id"], "work")
+        self.wait_profile("work", 2)
+        launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
+        name = launches[0][1]
+        self.assertRegex(name, "^cs-[0-9a-f]{8}$")
+        self.assertEqual(launches[0], ["--worktree", name, "--model", "test"])
+        self.assertEqual(launches[1], ["--resume", first["id"], "--worktree", name, "--model", "test", "--fork-session"])
+
+    def test_worktree_names_are_kept(self):
+        for options in (["--worktree", "fix"], ["-w", "fix"], ["--worktree=fix"]):
+            with self.subTest(options=options):
+                (self.home / "launches").unlink(missing_ok=True)
+                self.launch("default", *options)
+                first = self.wait_profile("default", 1)
+                self.query(str(first["pid"]), first["id"], "work")
+                self.wait_profile("work", 2)
+                launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
+                self.assertEqual(launches, [options, ["--resume", first["id"], *options]])
+                self.close()
+
     def test_email_only_receipt_keeps_the_native_account_dialog(self):
         binary = self.home / ".local/bin/claude"
         binary.write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
