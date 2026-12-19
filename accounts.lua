@@ -36,8 +36,11 @@ local function pick(question)
   if native then
     local result, why = rex.exec({panel}, {timeout = 300, stdin = rex.json.encode(question)})
     if result and result.ok then
-      local choice = rex.json.decode(result.stdout).id
-      if choice ~= "" then return choice end
+      local reply = rex.json.decode(result.stdout)
+      if question.selectable and reply.id == "yes" and (type(reply.selected) ~= "table" or #reply.selected == 0) then
+        error("No panes selected. Update the picker and try again.", 0)
+      end
+      if reply.id ~= "" then return reply.id, reply.selected end
       return
     end
     if driver then error(why or "Could not run the native panel. Try Ctrl+\\ in the chat.", 0) end
@@ -141,15 +144,26 @@ local function verify(id, proc)
   if not live or live.pid ~= proc.pid or live.cwd ~= proc.cwd then error("The pane changed. Choose again.", 0) end
 end
 
-local function switch_claude(id, proc, state, choice)
+local function switch_claude(id, proc, state, choice, fresh, key)
   if not state.idle then error("Claude is busy. Wait for the prompt and try again.", 0) end
-  local result = accounts(id, proc, tostring(state.pid), state.id, choice)
+  local selection = {tostring(state.pid), state.id, choice}
+  if fresh and state.canStartFresh then table.insert(selection, 1, "fresh") end
+  if not fresh and key and state.canCopyOrganization then
+    selection = {"copy", key, tostring(state.pid), state.id, choice}
+  end
+  local result = accounts(id, proc, unpack(selection))
   if result.unmanaged then
     pick{
       title = "This chat started outside the switcher",
       items = {{id = "ok", title = "Type /exit, then cs resume in this pane", subtitle = "Saved for 15 minutes. Future switches happen in place."}},
     }
   end
+end
+
+local function fresh_note(state)
+  local note = "No saved messages found. Unsent text will be lost."
+  if not state.canStartFresh then note = note .. " This older launcher may resume the chat if it saves now." end
+  return note
 end
 
 local function summary(job, anchor)
@@ -160,7 +174,9 @@ local function summary(job, anchor)
   for i, row in ipairs(job.rows) do
     local source = title(row.source)
     if anchor and row.channel == anchor then source = "This chat  ·  " .. source end
-    table.insert(items, {id = "row" .. i, title = row.place, subtitle = source, detail = row.status})
+    table.insert(items, {id = "row" .. i, title = row.place, subtitle = source, detail = row.status,
+      pick = row.pick, sessionKey = row.sessionKey, sessionName = row.sessionName, tab = row.tab,
+      pane = row.pane, machine = row.machine})
   end
   return items
 end
@@ -174,7 +190,8 @@ local function progress(job, remote, server)
   local pending = false
   for _, peer in ipairs(job.peers or {}) do if peer.pending then pending = true end end
   for _, row in ipairs(job.rows) do
-    if row.status == "waiting for idle" or row.status == "idle" or row.status == "after /exit" or row.status == "queued" then
+    if row.status == "waiting for idle" or row.status == "idle" or row.status == "after /exit" or row.status == "queued"
+        or row.status == "waiting for first save" or row.status == "starting fresh" or row.status == "waiting for shell to finish" then
       pending = true
     end
   end
@@ -183,18 +200,43 @@ local function progress(job, remote, server)
   end
   table.insert(items, 1, {id = "refresh", title = "Refresh status", subtitle = "You can also run cs --status later."})
   table.insert(items, 1, {id = "ok", title = "Close"})
-  local heading = "Group switch  ·  " .. title(job.target)
+  local heading = "Switch status  ·  " .. title(job.target)
   if server then heading = heading .. "  ·  " .. server end
   local action = pick{title = heading, items = items}
   if remote and (action == "refresh" or action == "cancel") then
     return progress(remote(action == "refresh" and "status" or "cancel", job.token), remote, server)
   end
-  if action == "refresh" then return progress(invoke({cli, "_group", "status"})) end
+  if action == "refresh" then return progress(invoke({cli, "_group", "status", job.token})) end
   if action == "cancel" then return progress(invoke({cli, "_group", "cancel", job.token})) end
 end
 
 local function chat_count(n)
   return n .. (n == 1 and " chat" or " chats")
+end
+
+local function review_problems(job)
+  if job.notes and #job.notes > 0 then return progress(job) end
+  for _, row in ipairs(job.rows) do
+    if row.status:match("^skipped") or row.status:match("^unconfirmed") then return progress(job) end
+  end
+end
+
+local function review(plan, name, note, ask, anchor)
+  local available = #plan.rows > 0 and plan.available ~= false
+  local selectable = native and available and type(plan.rows[1].pick) == "string"
+  if native and available then
+    for _, row in ipairs(plan.rows) do
+      if type(row.pick) ~= "string" and (driver or selectable) then
+        error("A Mac has an older picker. Run cs update there before selecting panes.", 0)
+      end
+    end
+  end
+  local copy = name:sub(1, 6) ~= "codex:"
+  return ask{
+    title = available and ("Switch to " .. title(name)) or "No matching chats",
+    items = summary(plan, anchor), review = true, selectable = selectable, hint = available and note or nil,
+    copyChats = copy, confirm = available and ((copy and "Copy & switch " or "Switch ") .. chat_count(#plan.rows)) or nil,
+  }
 end
 
 local function verify_chat(id, proc, state)
@@ -211,6 +253,14 @@ local icons = {
   pane = "rectangle", session = "rectangle.split.2x1", rex = "square.stack", connected = "desktopcomputer",
   split = "rectangle.split.2x1", handoff = "doc.on.clipboard", paste = "terminal", manual = "terminal",
 }
+local function verify_destination(state, name, key)
+  for _, profile in ipairs(state.profiles) do
+    if profile.name == name and profile.identity and profile.identity ~= (key or "") then
+      error("The destination login or organization changed. Reopen Agent Accounts.", 0)
+    end
+  end
+end
+
 local function choose_scope(id, proc, state, name, previous)
   local is_codex = name:sub(1, 6) == "codex:"
   local agent = is_codex and "Codex" or "Claude"
@@ -224,16 +274,19 @@ local function choose_scope(id, proc, state, name, previous)
   end
 
   local selected = previous or state.scopes[agent:lower()]
-  local ok, plans, hint
+  local ok, plans, hint, blank
   local note = is_codex and "Each pane starts a fresh Codex chat after you type /exit."
-    or "Claude waits for idle. Save drafts first. The new account can see chat history and files."
+    or "Save drafts first. When idle, Claude copies the selected histories and files it read to this account."
   if not changing_agent then
     ok, plans = pcall(invoke, {cli, "_scopes", id, rex.session.view{}.session_id, name})
+    if ok then verify_destination(state, name, plans.pane.expected_key) end
     if not same then
       if is_claude_switch then
-        local text = state.idle and "Resume this chat. Claude may copy files. Unsent text is lost." or note
+        local text = "From " .. state.profile .. " to " .. name .. " when idle. Includes files Claude read. Unsent text is lost."
         if state.unmanaged then text = "Prepare a manual switch with /exit and cs resume." end
-        option("pane", "Switch just this chat", text)
+        blank = ok and not state.unmanaged and plans.pane.rows[1] and plans.pane.rows[1].status == "waiting for first save"
+        if blank then text = fresh_note(state) end
+        option("pane", blank and "Start fresh in this pane" or "Copy this chat & switch", text)
       elseif state.can_queue then
         option("pane", "Switch just this pane", "Type /exit when ready. A new Codex chat starts here.")
       elseif proc.name == "zsh" or proc.name == "bash" then
@@ -307,19 +360,17 @@ local function choose_scope(id, proc, state, name, previous)
   end
   if action == "session" or action == "rex" or action == "connected" then
     local plan = action == "connected" and invoke({cli, "_group", "connected", id, name}) or plans[action]
-    local available = #plan.rows > 0 and plan.available ~= false
-    local decision = pick{
-      title = available and ("Switch to " .. title(name)) or "No matching chats",
-      items = summary(plan, id), review = true, hint = available and note or nil,
-      confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
-    }
+    verify_destination(state, name, plan.expected_key)
+    local decision, selected = review(plan, name, note, pick, id)
     if decision == "back" then return choose_scope(id, proc, state, name, action) end
-    if not available or decision ~= "yes" then return end
+    if #plan.rows == 0 or plan.available == false or decision ~= "yes" then return end
     verify(id, proc)
-    local started = invoke({cli, "_group", action, id, name, plan.stamp})
+    local argv = {cli, "_group", action, id, name, plan.stamp}
+    if selected then table.insert(argv, "selected") end
+    local started = invoke(argv, selected and rex.json.encode(selected) or nil)
     if action == "connected" then
       invoke({cli, "_remember", agent:lower(), action})
-      return progress(started)
+      return review_problems(started)
     end
   elseif action == "handoff" and changing_agent and native then
     verify_chat(id, proc, state)
@@ -336,13 +387,14 @@ local function choose_scope(id, proc, state, name, previous)
   elseif action == "pane" then
     local current = verify_chat(id, proc, state)
     if is_claude_switch then
-      if not current.idle and current.can_queue then
+      if blank and not current.idle then error("Claude is busy. Open the picker again.", 0) end
+      if current.can_queue and (not current.idle or (not blank and not current.canCopyOrganization and ok)) then
         if not ok then error(plans, 0) end
         local row = plans.pane.rows[1]
         if not row or row.child ~= state.pid or row.chat ~= state.id then error("The chat changed. Choose again.", 0) end
         invoke({cli, "_group", "pane", id, name, plans.pane.stamp})
       else
-        switch_claude(id, proc, current, name)
+        switch_claude(id, proc, current, name, blank, ok and plans.pane.expected_key)
       end
     else
       accounts(id, proc, "next", tostring(state.pid), name)
@@ -439,9 +491,19 @@ local function account_items(state)
   if state.queued then
     table.insert(items, {id = "!", title = "Cancel switch to " .. title(state.queued), subtitle = "Queued for /exit"})
   end
-  if state.pending then
-    table.insert(items, {id = "@pending", title = "Switching to " .. title(state.pending.target),
-      subtitle = "Review or cancel pending switches", detail = state.pending.connected and "Connected Macs" or chat_count(state.pending.count)})
+  local job = state.pending
+  if job then
+    local item = {id = "@pending", title = "Pending switch to " .. title(job.target),
+      subtitle = "Review or cancel pending switches", detail = job.connected and "Connected Macs" or chat_count(job.count)}
+    if job.here then
+      if not job.waiting then item.title = "Didn't switch to " .. title(job.target) end
+      item.subtitle = "This pane  ·  " .. job.here
+      item.detail = job.waiting and "Review or cancel" or "Review"
+      item.symbol = job.waiting and "clock" or "exclamationmark.triangle"
+      table.insert(items, 1, item)
+    else
+      table.insert(items, item)
+    end
   end
   table.insert(items, {id = "+", title = "＋ Add account…"})
   table.insert(items, {id = "@refresh", title = "Refresh usage"})
@@ -465,8 +527,10 @@ local function remote_accounts(ctx)
     spec.route = route
     return pick(spec)
   end
+  local function status(op, token) return call{op = op, anchor = state.anchor, token = token} end
   local function select_account(name)
     local options = call{op = "options", anchor = state.anchor, target = name}
+    if not options.issue then verify_destination(state, name, options.key) end
     if options.issue then
       local fix = question{title = title(name), items = {
         {id = "back", title = options.issue, subtitle = "Back to accounts"},
@@ -482,6 +546,7 @@ local function remote_accounts(ctx)
       if n > count then
         local text = scope == "pane" and "Switch just this chat" or ("Review " .. chat_count(n)
           .. (scope == "session" and " in this session" or " on " .. ctx.server))
+        if scope == "pane" and plans.pane.rows[1].status == "waiting for first save" then text = "Start fresh in this pane" end
         table.insert(items, {id = scope, title = text, symbol = icons[scope]})
         count = n
       end
@@ -514,19 +579,24 @@ local function remote_accounts(ctx)
           request.op = "connected"
           plan = call(request)
         end
-        local available = #plan.rows > 0
         local note = name:sub(1, 6) == "codex:" and "Codex starts fresh after /exit."
-          or "Claude waits for idle. Save drafts first. The destination can see chat history and files."
-        local decision = question{
-          title = available and ("Switch to " .. title(name)) or "No matching chats",
-          items = summary(plan), review = true, hint = available and note or nil,
-          confirm = available and ("Switch " .. chat_count(#plan.rows)) or nil,
-        }
+          or "Save drafts first. When idle, Claude copies the selected histories and files it read to this account."
+        local decision, picks
+        if scope == "pane" and plan.rows[1].status == "waiting for first save" then
+          request.fresh = true
+          decision = question{title = "Start fresh with " .. title(name) .. "?", review = true,
+            hint = fresh_note(state), confirm = "Start fresh",
+            items = {{id = "row1", title = "This pane", subtitle = title(plan.rows[1].source)}}}
+        else
+          decision, picks = review(plan, name, note, question)
+        end
         if decision ~= "back" then
-          if available and decision == "yes" then
+          if #plan.rows > 0 and decision == "yes" then
             request.stamp = plan.stamp
+            request.selected = picks
+            if picks and scope ~= "connected" then request.op = "switch_selected" end
             local started = call(request)
-            if scope == "connected" then progress(started) end
+            if scope == "connected" then return review_problems(started) end
           end
           return
         end
@@ -535,10 +605,11 @@ local function remote_accounts(ctx)
   end
   local items = account_items(state)
   local choice = question{title = "Agent Accounts", items = items, accounts = true,
+    version = state.viewerVersion, hostVersion = state.version or "older", launcherVersion = state.launcherVersion,
+    managed = state.managed, autoUpdate = state.autoUpdate,
     refreshing = state.refreshing, selectedID = state.profile}
   if choice == "@pending" then
-    local function status(op, token) return call{op = op, anchor = state.anchor, token = token} end
-    progress(status("status"), status, ctx.server)
+    progress(status("status", state.pending.token), status, ctx.server)
   elseif choice == "+" then
     local agent = question{title = "Add account", items = {
       {id = "claude", provider = "claude", title = "Claude Code"},
@@ -565,12 +636,13 @@ local function show_accounts(ctx)
   native = state.native == true
   local items = account_items(state)
   local choice = pick{title = "Agent Accounts", items = items, accounts = true,
+    version = state.version, launcherVersion = state.launcherVersion, managed = state.can_queue, autoUpdate = state.autoUpdate,
     refreshing = state.refreshing, selectedID = state.profile}
   if not choice then return end
   if choice == "@refresh" then
     rex.exec({cli, "--usage"}, {timeout = 90})
   elseif choice == "@pending" then
-    progress(invoke({cli, "_group", "status"}))
+    progress(invoke({cli, "_group", "status", state.pending.token}))
   elseif choice == "!" then
     verify(id, proc)
     accounts(id, proc, "next", tostring(state.pid), state.profile)

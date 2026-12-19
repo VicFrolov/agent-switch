@@ -56,6 +56,10 @@ local stub = {
         assert(found, "Missing native choice " .. answer)
       end
       data = {id = answer}
+      if question.selectable and answer == "yes" then
+        assert(question.items[2].sessionName == "Tools")
+        data.selected = state.selected
+      end
     elseif argv[2] == "_draft" then
       local source = rex.json.decode(opts.stdin)
       assert(source.cwd == "/tmp" and source.profile == state.profile and source.pid == 9)
@@ -73,9 +77,16 @@ local stub = {
       assert(not (state.agent == "codex" and argv[5]:sub(1, 6) ~= "codex:"))
       assert(argv[3] == here and argv[4] == "session")
       local row = {place = "Test", channel = here, source = "default", status = "waiting for idle", child = 9, chat = "chat"}
-      data = {pane = {rows = {row}, stamp = "preview"}, session = {rows = {row, row}, stamp = "preview"},
+      if state.blank then row.status = "waiting for first save" end
+      data = {pane = {rows = {row}, stamp = "preview", expected_key = "verified"}, session = {rows = {row, row}, stamp = "preview"},
               rex = {rows = {row, row, row}, stamp = "preview"}}
       data.connected = state.connected
+      if state.selected then
+        data.rex.rows = {
+          {source = "default", place = "Pane A", pick = "a", sessionName = "App"},
+          {source = "default", place = "Pane B", pick = "b", sessionName = "Tools"},
+        }
+      end
       if state.onlySession then data.rex.rows = data.session.rows end
       if state.onlyOther then data.session.rows = data.pane.rows end
       if state.onlyPane then
@@ -87,6 +98,11 @@ local stub = {
       assert(#list == 1 and list[1].block == other and list[1].pid == 7)
       data = {[other] = "personal"}
     elseif argv[2] == "_group" then
+      if state.selected then
+        assert(argv[7] == "selected")
+        local picks = rex.json.decode(opts.stdin)
+        assert(#picks == 1 and picks[1] == "b")
+      end
       if argv[3] == "cancel" then assert(argv[4] == "group-token") end
       if argv[3] ~= "status" and argv[3] ~= "cancel" then
         assert((argv[3] == "session" or argv[3] == "rex" or argv[3] == "pane" or argv[3] == "connected") and argv[4] == here and argv[5] == "personal")
@@ -138,6 +154,7 @@ accounts()
 local function open(initial, ...)
   state = initial
   state.profiles = {{name = "default", usage = "5h 70% used", duplicate = initial.duplicate}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
+  state.profiles[2].identity = initial.displayed
   questions, responses = {}, {...}
   command, focused, split, paste = nil, nil, nil, nil
   action({session_id = "session", block_id = here})
@@ -158,7 +175,7 @@ local function open(initial, ...)
   assert(#responses == 0)
 end
 
-local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true}
+local claude = {profile = "default", id = "chat", idle = true, pid = 9, can_queue = true, canCopyOrganization = true}
 local codex = {profile = "codex:default", agent = "codex", pid = 9, can_queue = true}
 claude.duplicate = "personal"
 open(claude, "default")
@@ -168,7 +185,15 @@ assert(not command and not split)
 open(claude, "personal")
 assert(not command)
 open(claude, "personal", "pane")
-assert(command[5] == "9" and command[6] == "chat" and command[7] == "personal" and not split)
+assert(command[5] == "copy" and command[6] == "verified" and command[7] == "9" and command[8] == "chat" and command[9] == "personal" and not split)
+claude.displayed = "prior-login"
+local matched, issue = pcall(open, claude, "personal", "pane")
+assert(not matched and issue:find("organization changed") and not command)
+claude.displayed = nil
+claude.canCopyOrganization = nil
+open(claude, "personal", "pane")
+assert(command[3] == "pane" and command[6] == "preview")
+claude.canCopyOrganization = true
 open(claude, "codex:default")
 assert(#questions[2].items == 2 and questions[2].items[1].id == "split")
 assert(questions[2].items[2].subtitle:find("stays with Claude"))
@@ -191,10 +216,11 @@ codex.queued = "personal"
 open(codex, "!")
 assert(command[7] == "codex:default")
 open(claude, "personal", "session", "back")
-assert(questions[2].items[1].title == "Switch just this chat")
+assert(questions[2].items[1].title == "Copy this chat & switch")
+assert(questions[2].items[1].subtitle:find("From default to personal"))
 assert(questions[2].items[2].title == "Review 2 chats in this session")
 assert(questions[2].items[3].title == "Review 3 chats on this Mac")
-assert(questions[3].items[1].title == "Back to choices" and questions[3].items[2].title == "Switch 2 chats")
+assert(questions[3].items[1].title == "Back to choices" and questions[3].items[2].title == "Copy & switch 2 chats")
 assert(questions[4].items[1].id == "session")
 assert(not command and not split and not paste)
 open(claude, "personal", "session", "yes")
@@ -218,11 +244,27 @@ claude.pending = {count = 1, target = "personal"}
 open(claude, "@pending", "refresh", "cancel", "ok")
 assert(command[3] == "cancel" and command[4] == "group-token")
 claude.native, codex.native = true, true
+claude.pending = {count = 0, target = "personal", here = "skipped · no saved messages", waiting = false}
+open(claude)
+assert(questions[1].selectedID == "default" and questions[1].items[1].title:find("Didn't switch"))
+assert(questions[1].items[1].subtitle:find("no saved messages"))
+claude.pending = {count = 1, target = "personal", here = "waiting for shell to finish", waiting = true}
+open(claude)
+assert(questions[1].items[1].title:find("Pending") and questions[1].items[1].subtitle:find("shell"))
+claude.pending = nil
+claude.blank = true
+claude.canStartFresh = true
+open(claude, "personal")
+assert(questions[2].items[1].title == "Start fresh in this pane" and not command)
+open(claude, "personal", "pane")
+assert(command[5] == "fresh" and command[6] == "9" and command[7] == "chat" and command[8] == "personal")
+claude.blank = nil
+scopes.claude = "session"
 claude.onlySession = true
 open(claude, "personal", "session", "")
 assert(questions[2].selectedID == "session" and #questions[2].items == 2)
 assert(questions[2].items[2].title == "Review 2 chats on this Mac")
-assert(questions[3].review and questions[3].confirm == "Switch 2 chats")
+assert(questions[3].review and questions[3].copyChats and questions[3].confirm == "Copy & switch 2 chats")
 assert(questions[3].hint:find("Save drafts") and #questions[3].items == 2)
 assert(questions[3].items[1].subtitle:find("This chat"))
 assert(not command and not split and scopes.claude == "session")
@@ -231,6 +273,12 @@ open(claude, "personal", "rex", "yes")
 assert(questions[2].selectedID == "rex" and #questions[2].items == 2)
 assert(command[3] == "rex" and command[6] == "preview" and scopes.claude == "rex")
 claude.onlySession = nil
+claude.selected = {"b"}
+open(claude, "personal", "rex", "yes")
+assert(command[7] == "selected" and questions[3].selectable)
+claude.selected = {}
+assert(not pcall(open, claude, "personal", "rex", "yes") and not command)
+claude.selected = nil
 claude.onlyOther = true
 open(claude, "personal")
 assert(#questions[2].items == 2 and questions[2].items[2].title == "Review 3 chats on this Mac")
@@ -258,7 +306,7 @@ for _, row in ipairs(questions[2].items) do assert(row.id ~= "handoff") end
 claude.connected = true
 open(claude, "personal", "connected", "back")
 assert(not command and not split and questions[3].items[1].title:find("Offline"))
-assert(questions[3].review and questions[3].confirm == "Switch 1 chat")
+assert(questions[3].review and questions[3].confirm == "Copy & switch 1 chat")
 assert(questions[4].selectedID == "connected" and scopes.claude == "session")
 claude.noPeers = true
 open(claude, "personal", "connected", "back")
@@ -330,7 +378,7 @@ assert(host_action(target, {op = "group", request = '{"op":"preview","host":"hos
 assert(not pcall(host_action, target, {op = "group", request = '{"op":"preview","host":"other"}'}))
 
 -- A remote picker renders on the viewer. Only the host can act on a chat.
-local sent, response, approved = {}, {"work", "pane", "yes"}, false
+local sent, response, approved, displayed = {}, {"work", "pane", "yes"}, false, "verified"
 split = nil
 stub.exec = function(argv, opts)
   local input = rex.json.decode(opts.stdin)
@@ -345,7 +393,7 @@ stub.exec = function(argv, opts)
   table.insert(sent, request.op)
   local data
   if request.op == "open" then
-    data = {host = "server-id", anchor = "pane", profile = "default", profiles = {{name="work"}}, scopes = {}}
+    data = {host = "server-id", anchor = "pane", profile = "default", profiles = {{name="work",identity=displayed}}, scopes = {}}
   elseif request.op == "options" then
     assert(input.route.host == "server-id" and request.anchor == "pane" and request.target == "work")
     local plan = {stamp = "checked", rows = {{source = "default", place = "Pane", status = "idle"}}}
@@ -361,6 +409,9 @@ assert(table.concat(sent, ",") == "open,options,switch" and not split)
 sent, response, approved = {}, {"work", "pane", ""}, false
 action(remote)
 assert(table.concat(sent, ",") == "open,options" and not split)
+sent, response, displayed = {}, {"work", "pane", "yes"}, "prior-login"
+local matchedRemote, failure = pcall(action, remote)
+assert(not matchedRemote and failure:find("organization changed") and table.concat(sent, ",") == "open,options")
 
 -- A native picker runs outside the shortcut deadline. The remote target is data for the viewer.
 installed = true

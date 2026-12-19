@@ -1,4 +1,5 @@
 """Exercise real PTYs and control messages with two disposable agent executables."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,13 @@ if sys.argv[1:2] == ["auth"]:
 codex = Path(sys.argv[0]).name == "codex"
 path = Path(os.environ["CODEX_HOME"]) if codex else Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
 if not codex:
-    sid = sys.argv[2] if sys.argv[1:2] == ["--resume"] else str(uuid.uuid4())
+    sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else str(uuid.uuid4())
+    if "--fork-session" in sys.argv:
+        assert os.getenv("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG") == "1"
+        assert (path / "projects/test" / (sid + ".jsonl")).is_file()
+        sid = str(uuid.uuid4())
+    else:
+        assert "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG" not in os.environ
     (path / "sessions").mkdir(exist_ok=True)
     (path / "projects/test").mkdir(exist_ok=True)
     (path / "projects/test" / (sid + ".jsonl")).write_text("{}")
@@ -55,10 +62,10 @@ class AgentTests(unittest.TestCase):
         return subprocess.run([sys.executable, CLI, *args], env=self.env, text=True,
                               capture_output=True, check=check, timeout=5)
 
-    def launch(self, *args):
+    def launch(self, *args, executable=CLI):
         self.master, slave = pty.openpty()
         self.addCleanup(os.close, self.master)
-        self.agent = subprocess.Popen([sys.executable, CLI, *args], env=self.env, cwd=self.home,
+        self.agent = subprocess.Popen([sys.executable, executable, *args], env=self.env, cwd=self.home,
                                       stdin=slave, stdout=slave, stderr=subprocess.PIPE, start_new_session=True)
         os.close(slave)
         self.addCleanup(self.agent.stderr.close)
@@ -97,6 +104,13 @@ class AgentTests(unittest.TestCase):
                 return state
             time.sleep(.04)
         self.fail(f"{name} did not start, launcher exit {self.agent.poll()}")
+
+    def setup_work_login(self):
+        account = dict(emailAddress="work@example.org", accountUuid="user-1", organizationUuid="org-1")
+        path = self.home / ".local/state/claude-switch/profiles/work/.claude.json"
+        path.write_text(json.dumps(dict(oauthAccount=account)))
+        (self.home / ".local/bin/claude").write_text(PROVIDER.replace(
+            '"loggedIn": True', '"loggedIn": True, "email": "work@example.org", "orgId": "org-1"'))
 
     def test_two_macs_preview_then_resume_each_local_chat(self):
         remote = AgentTests()
@@ -138,7 +152,7 @@ else:
             binary = host.home / ".local/bin"
             (binary / "rex").write_text(router)
             (binary / "rex").chmod(0o700)
-            (binary / "claude").write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
+            host.setup_work_login()
             host.launch("default")
             (host.home / "launcher").write_text(str(host.agent.pid))
             before.append(host.wait_profile("default", 1)["id"])
@@ -153,9 +167,42 @@ else:
         self.assertFalse(any((h.home / ".local/state/claude-switch/switch.json").exists() for h in (self, remote)))
         group("connected", "test", "work", preview["stamp"])
         after = [host.wait_profile("work", 2)["id"] for host in (self, remote)]
-        self.assertEqual(before, after)
+        for index, host in enumerate((self, remote)):
+            self.assertNotEqual(before[index], after[index])
+            launch = json.loads((host.home / "launches").read_text().splitlines()[-1])
+            self.assertEqual(launch[1], ["--resume", before[index], "--fork-session"])
         self.assertNotEqual(after[0], after[1])
-        self.assertEqual([r["status"] for r in group("status")["rows"]], ["switched", "switched"])
+        self.assertEqual([r["status"] for r in group("status")["rows"]], ["switched · copied chat"] * 2)
+
+    def test_only_approved_switches_suppress_the_dialog_and_fork_the_exact_chat(self):
+        self.env["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] = "1"
+        self.setup_work_login()
+        identity = json.dumps(["work@example.org", "user-1", "org-1"]).encode()
+        key = "claude:" + hashlib.sha256(identity).hexdigest()
+        self.launch("default", "--model", "test")
+        first = self.wait_profile("default", 1)
+        selection = [str(first["pid"]), first["id"], "work"]
+        self.assertFalse(self.query("copy", "changed", *selection, check=False))
+        self.assertEqual(first["pid"], self.query()["pid"])
+        self.query("copy", key, *selection)
+        second = self.wait_profile("work", 2)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(second["copiedFrom"], first["id"])
+        self.query(str(second["pid"]), second["id"], "default")
+        third = self.wait_profile("default", 3)
+        self.assertNotIn("copiedFrom", third)
+        launches = [json.loads(line)[1] for line in (self.home / "launches").read_text().splitlines()]
+        self.assertEqual(launches[1], ["--resume", first["id"], "--model", "test", "--fork-session"])
+        self.assertEqual(launches[2], ["--resume", second["id"], "--model", "test"])
+
+    def test_email_only_receipt_keeps_the_native_account_dialog(self):
+        binary = self.home / ".local/bin/claude"
+        binary.write_text(PROVIDER.replace('"loggedIn": True', '"loggedIn": True, "email": "work@example.org"'))
+        self.launch("default")
+        first = self.wait_profile("default", 1)
+        self.query("copy", hashlib.sha256(b"work@example.org").hexdigest(), str(first["pid"]), first["id"], "work")
+        self.assertEqual(self.wait_profile("work", 2)["id"], first["id"])
+        self.assertEqual(json.loads((self.home / "launches").read_text().splitlines()[1])[1], ["--resume", first["id"]])
 
     def test_installed_launcher_attributes_usage_to_each_profile_after_resume(self):
         installed = self.home / ".local/bin/claude-switch"
@@ -170,7 +217,7 @@ else:
     subprocess.run(["/bin/sh", "-c", settings["statusLine"]["command"]], check=True,
                    input=json.dumps(data).encode())
 """
-        binary.write_text(PROVIDER.replace("    sid = ", meter + "    sid = "))
+        binary.write_text(PROVIDER.replace("    sid = ", meter + "    sid = ", 1))
         self.launch("default")
         first = self.wait_profile("default", 1)
         self.query(str(first["pid"]), first["id"], "work")
@@ -180,6 +227,22 @@ else:
         self.assertIn("73% used", profiles["default"])
         self.assertIn("19% used", profiles["work"])
         self.assertIsNone(profiles["codex:default"])
+
+    def test_rex_launcher_adopts_an_update_only_after_a_switch(self):
+        installed = self.home / ".local/bin/claude-switch"
+        installed.write_bytes(CLI.read_bytes())
+        installed.chmod(0o700)
+        self.launch("default", executable=installed)
+        before = self.wait_profile("default", 1)
+        updated = installed.with_suffix(".new")
+        updated.write_text(CLI.read_text().replace('VERSION = "', 'VERSION = "updated-'))
+        updated.chmod(0o700)
+        os.replace(updated, installed)
+        self.assertEqual(self.query()["launcherVersion"], before["launcherVersion"])
+        self.query(str(before["pid"]), before["id"], "work")
+        after = self.wait_profile("work", 2)
+        self.assertEqual(after["id"], before["id"])
+        self.assertEqual(after["launcherVersion"], "updated-" + before["launcherVersion"])
 
     def test_switch_then_queue_cancel_and_cross_agents(self):
         self.launch("default", "--model", "claude-test", "--append-system-prompt", "Follow the brief.")
@@ -205,6 +268,19 @@ else:
         self.assertEqual(launches[1][1], ["--resume", first["id"], "--model", "claude-test",
                                               "--append-system-prompt", "Follow the brief."])
         self.assertEqual(launches[2:], [[".codex", []], [".claude", []]])
+
+    def test_fresh_only_switch_rejects_a_saved_chat_and_never_resumes_another_one(self):
+        self.launch("default")
+        first = self.wait_profile("default", 1)
+        self.assertTrue(first["canStartFresh"])
+        selection = ["fresh", str(first["pid"]), first["id"], "work"]
+        self.assertFalse(self.query(*selection, check=False))
+        self.assertEqual(self.query()["pid"], first["pid"])
+        (self.home / ".claude/projects/test" / (first["id"] + ".jsonl")).unlink()
+        self.query(*selection)
+        second = self.wait_profile("work", 2)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(json.loads((self.home / "launches").read_text().splitlines()[1])[1], [])
 
     def launch_app(self, name="default"):
         self.env.pop("REX_BLOCK")
@@ -259,6 +335,30 @@ else:
         self.assertNotEqual(self.invoke("_group", "cancel", "stale", check=False).returncode, 0)
         self.assertEqual(self.group("cancel", job["token"])["rows"][0]["status"], "cancelled")
         self.assertEqual(self.group("app", "", "work")["stamp"], plan["stamp"])
+
+    def test_switch_waits_for_first_save_then_resumes_the_same_chat(self):
+        self.launch_app()
+        row, = self.group("app", "", "work")["rows"]
+        transcript = self.home / ".claude/projects/test" / (row["chat"] + ".jsonl")
+        transcript.unlink()
+        plan = self.group("app", "", "work")
+        self.assertEqual(plan["rows"][0]["status"], "waiting for first save")
+        job = self.group("app", "", "work", plan["stamp"])
+        self.assertEqual(self.group("cancel", job["token"])["rows"][0]["status"], "cancelled")
+        self.group("app", "", "work", plan["stamp"])
+        time.sleep(2.5)
+        self.assertEqual(self.group("status")["rows"][0]["status"], "waiting for first save")
+        registry = self.home / ".claude/sessions" / (str(row["child"]) + ".json")
+        original = json.loads(registry.read_text())
+        registry.write_text(json.dumps(dict(original, status="shell")))
+        transcript.write_text("{}")
+        self.wait_status("waiting for shell to finish")
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
+        registry.write_text(json.dumps(original))
+        self.wait_status("switched")
+        launches = (self.home / "launches").read_text().splitlines()
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(json.loads(launches[1])[1], ["--resume", row["chat"]])
 
     def test_group_codex_queues_without_interrupting_and_can_cancel(self):
         (self.home / ".local/state/claude-switch/codex/work").mkdir(parents=True)
