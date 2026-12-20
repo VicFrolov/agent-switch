@@ -801,6 +801,25 @@ class PickerTests(unittest.TestCase):
             with self.assertRaisesRegex(self.cli["Problem"], "shell startup"):
                 self.cli["codex_env"]("codex:default")
 
+    def test_codex_compares_logins_only_for_nonempty_provider_variables(self):
+        cli = self.cli["codex_launch_key"].__globals__
+        def account(name, *, identity, env):
+            self.assertTrue(identity)
+            calls.append(env.copy())
+            return "other@example.org" if env.get(variable) else "work@example.org"
+
+        for variable in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
+            with self.subTest(variable=variable), patch.dict(cli, codex_usage=account):
+                calls = []
+                env = {"CODEX_HOME": "/test", variable: "dummy"}
+                with self.assertRaisesRegex(cli["Problem"], variable):
+                    cli["codex_launch_key"]("codex:work", env)
+                self.assertEqual(calls, [{"CODEX_HOME": "/test"}, env])
+                calls.clear()
+                env[variable] = ""
+                self.assertEqual(cli["codex_launch_key"]("codex:work", env), cli["account_key"]("work@example.org"))
+                self.assertEqual(calls, [env])
+
     def test_codex_app_server_reports_actual_windows_and_token_totals(self):
         home = self.default.parent
         binary = home / ".local/bin/codex"

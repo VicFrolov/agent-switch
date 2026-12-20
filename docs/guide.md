@@ -206,6 +206,10 @@ cs --worktree                # Pick a profile, then start in a new worktree
 
 In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
 
+**Codex sign-in.** Named profiles such as `codex:work` require a ChatGPT login that Codex can verify. Run `cs login codex:work` to sign in again. Starting `codex:default` directly still lets you sign in for the first time. For a queued switch, Agent Switch checks the destination email when you queue it and again after `/exit`. If the login changes, the new chat stays closed.
+
+If `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` is set, the local check compares the account Codex reports with and without those variables. If the accounts differ or the check fails, retry from a clean shell. Connected Mac checks still require all three variables to be unset.
+
 **Worktrees.** Switches follow Claude’s current Git checkout, including moves between worktrees under `.claude/worktrees/` and returns to the main checkout. If the switcher can’t verify the checkout, it leaves the chat running. If the worktree moves or disappears during exit, it stops before relaunching. Check the checkout and use `cs NAME -r` there to resume manually.
 
 ## Claude account prompts

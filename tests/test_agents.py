@@ -21,6 +21,22 @@ if sys.argv[1:2] == ["auth"]:
     sys.exit()
 codex = Path(sys.argv[0]).name == "codex"
 path = Path(os.environ["CODEX_HOME"]) if codex else Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
+if codex and sys.argv[1:] == ["app-server"]:
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request["method"] == "initialize":
+            result = {"userAgent": "test"}
+        elif request["method"] == "account/read":
+            assert request["params"] == {"refreshToken": False}
+            login = path / "test-account"
+            account = json.loads(login.read_text()) if login.exists() else {"type": "chatgpt", "email": "work@example.org"}
+            if os.getenv("TEST_OVERRIDE") and os.getenv(os.environ["TEST_OVERRIDE"]):
+                account = {"type": "apiKey"}
+            result = {"account": account}
+        else:
+            continue
+        print(json.dumps({"id": request["id"], "result": result}), flush=True)
+    sys.exit()
 if not codex:
     sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else str(uuid.uuid4())
     if "--fork-session" in sys.argv:
@@ -514,7 +530,54 @@ else:
         self.wait_status("switched")
         self.assertIn("codex/work", (self.home / "launches").read_text())
 
+    def test_codex_rechecks_queued_account_after_exit(self):
+        self.launch("default")
+        state = self.wait_profile("default", 1)
+        self.query("next", str(state["pid"]), "codex:default")
+        login = self.home / ".codex/test-account"
+        login.parent.mkdir(exist_ok=True)
+        login.write_text(json.dumps({"type": "chatgpt", "email": "other@example.org"}))
+        os.write(self.master, b"/exit\n")
+        self.assertNotEqual(self.agent.wait(timeout=5), 0)
+        self.assertIn(b"login changed", self.agent.stderr.read())
+        self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
+
+    def test_launcher_update_cannot_drop_a_queued_codex_identity(self):
+        installed = self.home / ".local/bin/claude-switch"
+        installed.write_bytes(CLI.read_bytes())
+        self.launch("default", executable=installed)
+        state = self.wait_profile("default", 1)
+        self.query("next", str(state["pid"]), "codex:default")
+        updated = installed.with_suffix(".new")
+        updated.write_text("#!/bin/sh\nexit 0\n")
+        updated.chmod(0o700)
+        os.replace(updated, installed)
+        os.write(self.master, b"/exit\n")
+        self.assertNotEqual(self.agent.wait(timeout=5), 0)
+        self.assertIn(b"updated while the switch was queued", self.agent.stderr.read())
+
+    def test_codex_conflict_rejects_queue_without_disclosing_credentials(self):
+        self.env.update(CODEX_API_KEY="dummy-secret", TEST_OVERRIDE="CODEX_API_KEY")
+        self.launch("default")
+        state = self.wait_profile("default", 1)
+        result = self.invoke("_rex", str(self.agent.pid), "test", "next", str(state["pid"]),
+                             "codex:default", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CODEX_API_KEY", result.stderr)
+        self.assertNotIn("dummy-secret", result.stderr + result.stdout)
+        self.assertNotIn("queued", self.query())
+
+    def test_codex_resume_requires_a_signed_in_profile(self):
+        path = self.home / ".local/state/claude-switch/codex/work"
+        path.mkdir(parents=True)
+        (path / "test-account").write_text("null")
+        self.launch("codex:work", "resume")
+        self.assertNotEqual(self.agent.wait(timeout=5), 0)
+        self.assertIn(b"cs login codex:work", self.agent.stderr.read())
+        self.assertFalse((self.home / "launches").exists())
+
     def test_codex_homes_and_failed_exit(self):
+        self.env["OPENAI_API_KEY"] = "unrelated-to-this-login"
         self.invoke("add", "codex:work")
         self.assertNotEqual(self.invoke("add", "codex:work", check=False).returncode, 0)
         self.assertNotEqual(self.invoke("add", "codex:../outside", check=False).returncode, 0)
