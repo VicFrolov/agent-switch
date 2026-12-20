@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.6"
+VERSION = "0.11.7"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -35,6 +35,7 @@ CLAUDE = HOME / ".local/bin/claude"
 BLOCK = os.getenv("REX_BLOCK", "")
 CHANNEL = BLOCK or uuid.uuid4().hex
 APP = os.getenv("TERM_PROGRAM") or ("ghostty" if os.getenv("GHOSTTY_RESOURCES_DIR") else "")
+CODEX_PROVIDER_ENV = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 PROVIDER_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 KEY = b"\x1c"  # Ctrl+backslash
@@ -423,7 +424,7 @@ def handoff():
     if input("Continue [y/N] ").lower() != "y":
         return
     path.unlink()
-    return run(target, args, [], copy_key=key)
+    return run(target, args, [], expected_key=key)
 
 
 @contextlib.contextmanager
@@ -978,9 +979,10 @@ def claude_usage(name):
                 process.wait()
 
 
-def codex_usage(name, *, identity=False):
+def codex_usage(name, *, identity=False, env=None):
     # Use the signed-in CLI's read-only app-server methods. No auth file or transcript access.
-    env = codex_env(name)
+    if env is None:
+        env = codex_env(name)
     with subprocess.Popen(["codex", "app-server"], env=env, cwd=HOME, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
@@ -1018,7 +1020,10 @@ def codex_usage(name, *, identity=False):
                 account = response(2)
                 if "account" in account and account["account"] is None:
                     raise SignedOut(f"Sign in first with cs login {name}.")
-                return (account.get("account") or {}).get("email")
+                login = account.get("account")
+                if isinstance(login, dict) and login.get("type") == "chatgpt":
+                    return login.get("email")
+                return
             send_rpc(id=2, method="account/rateLimits/read")
             result = response(2)
             if not result:
@@ -1292,6 +1297,10 @@ def remote(args):
     if len(selection) == 2 and selection[0] == "inspect":
         process = selection[1]
         selection = []
+    if len(selection) == 3 and selection[0] == "next" and codex(selection[2]):
+        state = contact(pid, block, [])
+        if state["profile"] != selection[2] and not state.get("canVerifyCodex"):
+            raise Problem("Relaunch the agent in this pane before switching to Codex. The old launcher cannot verify the login.")
     details = inspect_pane(pid, block, selection, process)
     details["profiles"] = profiles()
     print(json.dumps(details))
@@ -1307,6 +1316,13 @@ def open_panes():
         except (Problem, OSError, ValueError):
             continue
     print(json.dumps(matches))
+
+
+def queued_switch(name, choice):
+    if choice == name:
+        return []
+    key = codex_launch_key(choice, codex_env(choice)) if codex(choice) else None
+    return [choice, key]
 
 
 def request(server, name, pid, queued, copied_from):
@@ -1326,15 +1342,15 @@ def request(server, name, pid, queued, copied_from):
             if discover:
                 current.update(channel=CHANNEL, app=APP)
             pending_choice = queued
-            if len(selection) == 3 and selection[0] == "next":
-                _, expected_pid, choice = selection
+            if len(selection) in (3, 4) and selection[0] == "next":
+                _, expected_pid, choice, *reviewed = selection
                 if str(pid) != expected_pid or choice not in names() + codex_names():
                     raise Problem("This pane changed. Choose again.")
                 if choice != name and not (codex(name) or codex(choice)):
                     raise Problem("Use the Claude account switch.")
-                if choice != name and codex(choice):
-                    codex_env(choice)
-                pending_choice = [] if choice == name else [choice]
+                pending_choice = queued_switch(name, choice)
+                if reviewed and (not pending_choice or pending_choice[1] != reviewed[0]):
+                    raise Problem("Destination Codex login changed. Review the switch again.")
             elif selection:
                 if codex(name):
                     raise Problem("Exit Codex before changing agents.")
@@ -1353,6 +1369,7 @@ def request(server, name, pid, queued, copied_from):
                 if expected and key != expected:
                     raise Problem("Destination login changed. Review the switch again.")
             current["can_queue"] = True
+            current["canVerifyCodex"] = True
             if not codex(name):
                 current["canStartFresh"] = True
                 current["canCopyOrganization"] = True
@@ -1505,7 +1522,7 @@ def interact(server, name, pid, master, saved, copied_from):
         if master in ready:
             data = os.read(master, 65536)
             if not data:
-                return (queued[0], None, None, None) if queued else target
+                return (queued[0], None, queued[1], None) if queued else target
             send(1, data)
         if 0 in ready:
             data = os.read(0, 65536)
@@ -1523,7 +1540,7 @@ def interact(server, name, pid, master, saved, copied_from):
                         queued[:] = []
                     elif choice and (codex(name) or codex(choice)):
                         if input(f"  Start a new {choice} chat here after /exit? No chat is copied [y/N] ").strip().lower() == "y":
-                            queued[:] = [choice]
+                            queued[:] = queued_switch(name, choice)
                     elif choice:
                         email, displayed = claude_identity(choice)
                         if input(f"  Copy this chat and files Claude read from {name} to {choice} ({email})? [y/N] ").strip().lower() == "y":
@@ -1556,32 +1573,39 @@ def restart_copy_key(name, args):
                 return job["expected_key"]
 
 
-def run(name, args, keep, *, copy_key=None):
+def run(name, args, keep, *, expected_key=None):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("Open an interactive terminal to start an agent.")
     installed = HOME / ".local/bin/claude-switch"
     original = installed.stat() if BLOCK and installed.is_file() and installed.resolve() == Path(__file__).resolve() else None
-    if original and not copy_key and not codex(name):
-        copy_key = restart_copy_key(name, args)
+    if original and not expected_key and not codex(name):
+        expected_key = restart_copy_key(name, args)
     tree = None
     with control() as server:
         while True:
             # Only refresh the launcher between agents, after the previous child has exited.
             if original and installed.is_file() and not os.path.samestat(original, installed.stat()):
+                if codex(name) and expected_key:
+                    raise Problem(f"Agent Switch updated while the switch was queued. Check the login and run cs {name}.")
                 os.execv(installed, [str(installed), name, *args, *worktree_args(tree)])
             copied_from = None
             if codex(name):
                 env = codex_env(name)
+                # A bare codex launch must still allow first-time sign-in.
+                if expected_key or args or name != "codex:default":
+                    key = codex_launch_key(name, env)
+                    if expected_key and key != expected_key:
+                        raise Problem("Destination Codex login changed. Review the switch again.")
                 title = label(name)
             else:
-                copying = copy_key and copy_key.startswith("claude:") and args[:1] == ["--resume"]
+                copying = expected_key and expected_key.startswith("claude:") and args[:1] == ["--resume"]
                 if name != "default" or copying:
                     login = check_login(name)
                 env = environment(name)
                 if tree:
                     args = [*args, *worktree_args(tree)]
                 if copying:
-                    if claude_identity(name, login)[1] != copy_key:
+                    if claude_identity(name, login)[1] != expected_key:
                         raise Problem("Destination login changed. The saved chat was not copied.")
                     env[ACCOUNT_DIALOG] = "1"
                     copied_from = args[1]
@@ -1613,7 +1637,7 @@ def run(name, args, keep, *, copy_key=None):
                     _, status = os.waitpid(pid, 0)
             if not switch:
                 return os.waitstatus_to_exitcode(status)
-            name, sid, copy_key, tree = switch
+            name, sid, expected_key, tree = switch
             if sid is None:
                 # Start a separate agent only after a normal exit. Never replay the previous CLI flags.
                 if status != 0:
@@ -1798,6 +1822,9 @@ def preview(scope, anchor, target):
             skipped.append((location.get("session"), f"Skipped pane {location['channel'][-6:]} · {reason}"))
             continue
         if codex(target):
+            if not state.get("canVerifyCodex"):
+                skipped.append((location.get("session"), f"Skipped pane {location['channel'][-6:]} · relaunch this agent to verify Codex"))
+                continue
             status = "after /exit"
         elif not state.get("id"):
             continue
@@ -1807,7 +1834,11 @@ def preview(scope, anchor, target):
             status = "idle" if resume_args(state["id"]) else WAIT_FOR_SAVE
         identity = [location["channel"], location["launcher"], state["pid"], state.get("id"), source]
         pick = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status, pick=pick))
+        row = dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status, pick=pick)
+        if codex(target):
+            # Include the capability in the review stamp so a host downgrade invalidates it.
+            row["canVerifyCodex"] = True
+        rows.append(row)
     return dict(plan_for(scope, target, rows), skipped=skipped, notes=[text for _, text in skipped])
 
 
@@ -1827,11 +1858,36 @@ def account_key(email):
         return hashlib.sha256(email.strip().casefold().encode()).hexdigest()
 
 
+def codex_launch_key(name, env):
+    # An exported key may be for another tool. Compare the login with and without it.
+    def read_key(environment):
+        try:
+            return account_key(codex_usage(name, identity=True, env=environment))
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+            raise Problem(f"Could not check {name}. Check Codex and try again.") from None
+
+    overrides = [key for key in CODEX_PROVIDER_ENV if env.get(key)]
+    clean_env = env.copy()
+    for variable in overrides:
+        del clean_env[variable]
+    key = read_key(clean_env)
+    if not key:
+        raise Problem(f"Could not verify the ChatGPT login. Run cs login {name}.")
+    if overrides:
+        try:
+            actual = read_key(env)
+        except Problem:
+            actual = None
+        if actual != key:
+            raise Problem(f"Could not verify {name} with {', '.join(overrides)} set. Retry in a clean shell.")
+    return key
+
+
 def profile_key(name):
     if name not in names() + codex_names():
         raise Problem("Profile missing. Add the same nickname on this Mac.")
     if codex(name):
-        if any(os.getenv(key) for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")):
+        if any(os.getenv(key) for key in CODEX_PROVIDER_ENV):
             raise Problem("Could not verify Codex with a provider override.")
         key = account_key(codex_usage(name, identity=True))
     else:
@@ -1917,6 +1973,7 @@ def panel_call(route, request):
 
 def panel_rows(plan):
     return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"],
+                 canVerifyCodex=bool(row.get("canVerifyCodex")),
                  pick=row.get("pick"), sessionKey=row.get("sessionKey"), tab=row.get("tab"), pane=row.get("pane"),
                  paneKey=hashlib.sha256(row["channel"].encode()).hexdigest())
             for row in plan["rows"]]
@@ -2085,6 +2142,12 @@ def viewer(data):
     if result.get("rows"):
         remote_sessions(route["server"], result["rows"])
     if request["op"] == "options" and "key" in result:
+        if codex(request["target"]) and any(not row.get("canVerifyCodex") for row in result["plans"]["rex"]["rows"]):
+            for plan in result["plans"].values():
+                plan["rows"] = []
+            result["notes"].insert(0, "Run cs update on " + clean(route["server"]) + " to verify Codex switches.")
+            result["matched"] = False
+            return result
         remote_sessions(route.get("server"), [row for plan in result.get("plans", {}).values()
                                               for row in plan["rows"]])
         result["matched"] = False
@@ -2176,6 +2239,9 @@ def connected_preview(target):
             peer = dict(label=label, host=remote)
             result = peer_request(peer, "preview", target=target, key=key)
             notes.extend(clean(label) + " · " + note for note in result["notes"])
+            if codex(target) and any(not row.get("canVerifyCodex") for row in result["rows"]):
+                notes.append(clean(label) + " · Run cs update there to verify Codex switches.")
+                continue
             if not result["rows"]:
                 if not result["notes"]:
                     notes.append(clean(label) + " · No eligible chats")
@@ -2273,8 +2339,13 @@ def advance(row, target, cancel=False, expected_key=None):
         if profile_key(target) != expected_key:
             return "skipped · destination login changed"
     if codex(target):
+        if not state.get("canVerifyCodex"):
+            return "skipped · relaunch this agent to verify Codex"
         verify_location(row)
-        contact(launcher, channel, ["next", str(row["child"]), target])
+        selection = ["next", str(row["child"]), target]
+        if expected_key:
+            selection.append(expected_key)
+        contact(launcher, channel, selection)
         return "queued"
     if not state.get("idle"):
         if row.get("fresh"):
