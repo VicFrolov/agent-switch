@@ -38,13 +38,15 @@ class PickerTests(unittest.TestCase):
     def test_terminal_switch_requires_confirmation_before_resume_or_queue(self):
         cli = self.cli["interact"].__globals__
         current = dict(id="chat", idle=True)
+        tree = object()
         for source, target, answer, expected in (
             ("default", "work", "n", None),
-            ("default", "work", "y", ("work", "chat", "verified")),
+            ("default", "work", "y", ("work", "chat", "verified", tree)),
             ("default", "codex:default", "", None),
-            ("default", "codex:default", "y", ("codex:default", None, None)),
+            ("default", "codex:default", "y", ("codex:default", None, None, None)),
             ("codex:default", "codex:work", "n", None),
-            ("codex:default", "codex:work", "y", ("codex:work", None, None)),
+            ("codex:default", "codex:work", "y", ("codex:work", None, None, None)),
+            ("codex:default", "work", "y", ("work", None, None, None)),
         ):
             ready = [([0], [], []), ([7], [], [])]
             with self.subTest(target=target, answer=answer), patch("builtins.input", side_effect=[answer]), \
@@ -52,10 +54,10 @@ class PickerTests(unittest.TestCase):
                     patch.object(cli["os"], "read", side_effect=[cli["KEY"], b""]), \
                     patch.object(cli["os"], "kill") as kill, \
                     patch.dict(cli, menu=lambda *args: contextlib.nullcontext(), snapshot=lambda *args: current,
-                               choose=lambda *args: target, prepare=lambda *args: "verified",
+                               choose=lambda *args: target, prepare=lambda *args: ("verified", tree),
                                claude_identity=lambda name: ("work@example.org", "verified")):
                 self.assertEqual(cli["interact"](object(), source, 12, 7, None, None), expected)
-                self.assertEqual(kill.called, target == "work" and answer == "y")
+                self.assertEqual(kill.called, source == "default" and target == "work" and answer == "y")
 
     def test_mac_check_preserves_missing_install_message(self):
         cli = self.cli["compare_macs"].__globals__

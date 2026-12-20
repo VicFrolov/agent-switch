@@ -31,11 +31,31 @@ For an older release without this command, run `git pull --ff-only && ./install.
 
 **Daily checks are off by default.** Click the version in the picker and enable **Check for updates daily**, or run `cs auto-update on`. Each Mac checks on use at most once every 24 hours. Use `cs auto-update status` for the result or `cs auto-update off` to stop checks.
 
-**Release verification.** Without a trusted signer, background checks only report available updates. Running `cs update` manually trusts the current GitHub main branch and runs its installer. To require signatures for both manual and automatic installs, put an independently verified release signer's public key in `~/.config/claude-switch/allowed_signers` using [Git's SSH allowed signers format](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgsshallowedSignersFile). The exact main commit must have an annotated, SSH-signed `vX.Y.Z` tag matching the version. If verification fails, nothing installs.
+Without a trusted signer, daily checks only report available updates and manual `cs update` trusts the current GitHub main branch. [Verify updates](#verify-updates) to require signatures for both.
 
 **Different panes look out of date?** Reopen **⌘⇧A** after updating. Rex reloads the shortcut across sessions. The version button shows the viewing Mac’s picker, the remote host build and the current pane’s launcher when available. A remote chat shows that host’s accounts and cached usage. Click **Refresh** for a new reading. Run `cs doctor` in a shell on either Mac for a per-session report.
 
 You can keep Rex and your chats open. Pre-0.11 launchers need a one-time relaunch of the agent in that pane to pick up launcher changes. The current shortcut still works with compatible older launchers. From 0.11, Rex launchers pick up new code between agent launches during a switch. If a shortcut still looks stale, run `rex config reload` locally on the affected Mac.
+
+### Verify updates
+
+Signed release tags start at **v0.11.5**. In a current clone, run `ssh-keygen -lf docs/agent-switch-signing.pub`. Confirm the fingerprint of the [release key](agent-switch-signing.pub) with the maintainer through a separate trusted channel before installing it. The expected fingerprint is `SHA256:ppV8fiOjoHbjQ5d/CPusjcFvLlIq1Pz1ZZzczgl1qEY`.
+
+After verifying the key, run these commands on each Mac. They leave an existing trust file intact.
+
+```sh
+mkdir -p ~/.config/claude-switch
+(umask 077 && set -C && awk 'NR == 1 {print "agent-switch namespaces=\"git\"", $1, $2}' docs/agent-switch-signing.pub > ~/.config/claude-switch/allowed_signers)
+cs update
+```
+
+Agent Switch checks the annotated, SSH-signed version tag against the exact commit at the tip of `main` before running its installer. If the tag is missing or untrusted, the update stops. This setting leaves daily checks unchanged.
+
+### Publish a signed release
+
+Contributors should [sign their commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) before opening a pull request. GitHub can block a squash merge if the branch includes unsigned commits.
+
+After fetching `main` and checking the version, maintainers create a signed tag with `git tag -s vX.Y.Z -m "Agent Switch X.Y.Z" origin/main`. Verify it with `git verify-tag vX.Y.Z`, push the tag, then use `gh release create vX.Y.Z --verify-tag`. Keep existing tags intact.
 
 ## First switch
 
@@ -180,9 +200,13 @@ cs personal -r               # Pick a saved Claude chat
 cs codex:work resume         # Pick a saved Codex chat for work
 cs codex:work -m MODEL       # Launch Codex with a specific model ID
 cs personal --model MODEL    # Launch Claude with a specific model ID
+cs personal --worktree NAME  # Start in a Git worktree and keep it across switches
+cs --worktree                # Pick a profile, then start in a new worktree
 ```
 
 In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
+
+**Worktrees.** Switches follow Claude’s current Git checkout, including moves between worktrees under `.claude/worktrees/` and returns to the main checkout. If the switcher can’t verify the checkout, it leaves the chat running. If the worktree moves or disappears during exit, it stops before relaunching. Check the checkout and use `cs NAME -r` there to resume manually.
 
 ## Claude account prompts
 

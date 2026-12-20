@@ -13,6 +13,8 @@ SOURCES = ("install.sh", "claude-switch", "interactive.zsh", "accounts.lua", "Ag
 RELEASE_083 = "b34bed4f05b359c9a3157679c890000da4f86127"
 RELEASE_0112 = "4c96851c71d64e479567fff4ebda8b745e7095a7"
 RELEASE_0113 = "95e79557f3b0e058def1148d8b298fd31da41c12"
+RELEASE_0114 = "3b890dd53df18a9c24e9132eff7feee9829dd4bc"
+RELEASE_0115 = "11eb631e9468caba6e269bc89f80362697cdc5c1"
 
 
 class InstallTests(unittest.TestCase):
@@ -108,6 +110,18 @@ class InstallTests(unittest.TestCase):
 
     def test_update_from_0113_with_rex(self):
         self.check_update_from(RELEASE_0113, rex=True)
+
+    def test_update_from_0114_shell_only(self):
+        self.check_update_from(RELEASE_0114, rex=False)
+
+    def test_update_from_0114_with_rex(self):
+        self.check_update_from(RELEASE_0114, rex=True)
+
+    def test_update_from_0115_shell_only(self):
+        self.check_update_from(RELEASE_0115, rex=False)
+
+    def test_update_from_0115_with_rex(self):
+        self.check_update_from(RELEASE_0115, rex=True)
 
     def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
         self.run_install()
