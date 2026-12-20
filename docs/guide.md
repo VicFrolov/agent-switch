@@ -86,7 +86,7 @@ Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain 
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and pick the destination account. For one local Claude chat, **Copy this chat & switch** confirms the transfer. For a remote chat, choose **Switch just this chat** and confirm on the review screen. **Switch just this pane** keeps a Codex switch in the current pane.
+Press **⌘⇧A** and pick the destination account. Choose **Switch just this chat** for Claude or **Switch just this pane** for local Codex. Review the destination and confirm before the switch starts or is queued. In the **Ctrl+backslash** picker, type **y** to confirm or press **Enter** to cancel.
 
 **Review** shows which chats will switch. For example, if two chats are in this session and one more is in another session, you’ll see **Review 2 chats in this session** and **Review 3 chats on this Mac**. If both cover the same chats, you only see one choice.
 

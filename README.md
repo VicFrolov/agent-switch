@@ -2,6 +2,8 @@
 
 Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS terminal pane or across Rex sessions and connected Macs.
 
+> **Claude profiles share local data by design.** Each profile can access the same [project history, settings and tools](docs/guide.md#what-carries-over). Only add accounts allowed to share that data. If you need to keep work and personal chats or different clients’ projects separate, use separate macOS user accounts.
+
 ![Switching three Claude chats to work in Rex](docs/agent-switch.gif)
 
 ## Switch accounts in Rex
@@ -14,20 +16,20 @@ Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent A
 
 | Where | Example choices |
 | --- | --- |
-| Here | **Copy this chat & switch** for Claude or **Switch just this pane** for Codex |
+| Here | **Switch just this chat** for Claude or **Switch just this pane** for Codex |
 | One Rex session | **Review 2 chats in this session** |
 | All local Rex sessions | **Review 3 chats on this Mac** |
 | [Connected Macs](docs/guide.md#remote-rex-sessions) | **Review connected Macs** using the same profile and login on each Mac |
 
-**Review** groups panes by Rex session and Mac. All eligible panes in that scope start checked. Click **Only** beside a session to select it alone, or adjust individual checkboxes. Confirm with **⌘Return**. [See the panel](docs/guide.md#switch-multiple-chats)
+Check the destination before confirming a single pane or group with **⌘Return**. For groups, **Review** lists panes by Rex session and Mac. All eligible panes in that scope start checked. Click **Only** beside a session to select it alone, or adjust individual checkboxes. [See the panel](docs/guide.md#switch-multiple-chats)
 
 **Claude** resumes saved chats when idle. Save drafts first. Reopen **⌘⇧A** to check **Active here** and any pending switch. On a blank prompt, **Start fresh in this pane** switches before your first message. **Codex** starts fresh after `/exit`. Use [**Hand off…**](docs/guide.md#hand-off-between-agents) to change agents or `/model` to change models.
 
 ## One confirmation for Claude
 
-Choose **Copy & switch** once for the selected chats. Claude opens each saved conversation under the new account and keeps the original. No shell setting is needed. [How it works and when Claude can still ask](docs/guide.md#claude-account-prompts)
+Confirm with **Copy this chat & switch** for one local chat or **Copy & switch** for a group. Claude opens each saved conversation under the new account and keeps the original. No shell setting is needed. [How it works and when Claude can still ask](docs/guide.md#claude-account-prompts)
 
-**Use trusted accounts.** The destination can see the chat and files Claude read. Claude profiles also share local history, settings and tools.
+**Use trusted accounts.** The destination can see the chat and files Claude read.
 
 ## Terminal commands
 

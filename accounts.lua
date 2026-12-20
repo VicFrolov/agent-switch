@@ -286,7 +286,7 @@ local function choose_scope(id, proc, state, name, previous)
         if state.unmanaged then text = "Prepare a manual switch with /exit and cs resume." end
         blank = ok and not state.unmanaged and plans.pane.rows[1] and plans.pane.rows[1].status == "waiting for first save"
         if blank then text = fresh_note(state) end
-        option("pane", blank and "Start fresh in this pane" or "Copy this chat & switch", text)
+        option("pane", blank and "Start fresh in this pane" or "Switch just this chat", text)
       elseif state.can_queue then
         option("pane", "Switch just this pane", "Type /exit when ready. A new Codex chat starts here.")
       elseif proc.name == "zsh" or proc.name == "bash" then
@@ -387,6 +387,24 @@ local function choose_scope(id, proc, state, name, previous)
     end
     return
   elseif action == "pane" then
+    verify_chat(id, proc, state)
+    local label, detail = "Switch this pane", "New chat after /exit"
+    if changing_agent then
+      label = "Start " .. agent .. " here after /exit"
+      note = "A new chat starts after /exit. Your conversation stays with " .. current_agent .. "."
+    elseif blank then
+      label, detail, note = "Start fresh", "New chat", fresh_note(state)
+    elseif is_claude_switch then
+      label, detail = "Copy this chat & switch", "Copy when idle"
+      if state.unmanaged then detail = "After /exit and cs resume" end
+    end
+    local decision = pick{
+      title = (changing_agent and "Start " or "Switch to ") .. title(name), review = true, hint = note,
+      items = {{id = "row1", title = "This pane", subtitle = "Currently " .. title(state.profile), detail = detail}},
+      confirm = label,
+    }
+    if decision == "back" then return choose_scope(id, proc, state, name, action) end
+    if decision ~= "yes" then return end
     local current = verify_chat(id, proc, state)
     if is_claude_switch then
       if blank and not current.idle then error("Claude is busy. Open the picker again.", 0) end
