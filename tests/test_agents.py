@@ -542,6 +542,32 @@ else:
         self.assertIn(b"login changed", self.agent.stderr.read())
         self.assertEqual(len((self.home / "launches").read_text().splitlines()), 1)
 
+    def test_codex_queue_rejects_a_different_login_in_the_pane(self):
+        self.launch("codex:default")
+        state = self.wait_profile("codex:default", 1)
+        self.assertTrue(state["canVerifyCodex"])
+        self.invoke("add", "codex:work")
+        reviewed = hashlib.sha256(b"other@example.org").hexdigest()
+        result = self.invoke("_rex", str(self.agent.pid), "test", "next", str(state["pid"]),
+                             "codex:work", reviewed, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("login changed", result.stderr)
+        self.assertNotIn("queued", self.query())
+        matched = hashlib.sha256(b"work@example.org").hexdigest()
+        self.assertEqual(self.query("next", str(state["pid"]), "codex:work", matched)["queued"], "codex:work")
+
+    def test_codex_switch_requires_an_updated_launcher_but_cancellation_still_works(self):
+        old = self.home / ".local/bin/claude-switch"
+        old.write_text(CLI.read_text().replace('current["canVerifyCodex"] = True', 'pass'))
+        self.invoke("add", "codex:work")
+        self.launch("codex:default", executable=old)
+        state = self.wait_profile("codex:default", 2)
+        pid = str(state["pid"])
+        result = self.invoke("_rex", str(self.agent.pid), "test", "next", pid, "codex:work", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Relaunch", result.stderr)
+        self.assertNotIn("queued", self.query("next", pid, "codex:default"))
+
     def test_launcher_update_cannot_drop_a_queued_codex_identity(self):
         installed = self.home / ".local/bin/claude-switch"
         installed.write_bytes(CLI.read_bytes())

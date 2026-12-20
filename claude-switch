@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.5"
+VERSION = "0.11.7"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -1297,6 +1297,10 @@ def remote(args):
     if len(selection) == 2 and selection[0] == "inspect":
         process = selection[1]
         selection = []
+    if len(selection) == 3 and selection[0] == "next" and codex(selection[2]):
+        state = contact(pid, block, [])
+        if state["profile"] != selection[2] and not state.get("canVerifyCodex"):
+            raise Problem("Relaunch the agent in this pane before switching to Codex. The old launcher cannot verify the login.")
     details = inspect_pane(pid, block, selection, process)
     details["profiles"] = profiles()
     print(json.dumps(details))
@@ -1338,13 +1342,15 @@ def request(server, name, pid, queued, copied_from):
             if discover:
                 current.update(channel=CHANNEL, app=APP)
             pending_choice = queued
-            if len(selection) == 3 and selection[0] == "next":
-                _, expected_pid, choice = selection
+            if len(selection) in (3, 4) and selection[0] == "next":
+                _, expected_pid, choice, *reviewed = selection
                 if str(pid) != expected_pid or choice not in names() + codex_names():
                     raise Problem("This pane changed. Choose again.")
                 if choice != name and not (codex(name) or codex(choice)):
                     raise Problem("Use the Claude account switch.")
                 pending_choice = queued_switch(name, choice)
+                if reviewed and (not pending_choice or pending_choice[1] != reviewed[0]):
+                    raise Problem("Destination Codex login changed. Review the switch again.")
             elif selection:
                 if codex(name):
                     raise Problem("Exit Codex before changing agents.")
@@ -1363,6 +1369,7 @@ def request(server, name, pid, queued, copied_from):
                 if expected and key != expected:
                     raise Problem("Destination login changed. Review the switch again.")
             current["can_queue"] = True
+            current["canVerifyCodex"] = True
             if not codex(name):
                 current["canStartFresh"] = True
                 current["canCopyOrganization"] = True
@@ -1529,10 +1536,11 @@ def interact(server, name, pid, master, saved, copied_from):
                     if current and not current["idle"]:
                         raise Problem("Claude is busy. Wait for the prompt or stop the turn first.")
                     choice = choose(name)
-                    if choice and (codex(name) or codex(choice) or choice == name):
-                        queued[:] = queued_switch(name, choice)
-                        if queued:
-                            input(f"  Press Enter, then /exit to start {choice} here. No chat is copied. ")
+                    if choice == name:
+                        queued[:] = []
+                    elif choice and (codex(name) or codex(choice)):
+                        if input(f"  Start a new {choice} chat here after /exit? No chat is copied [y/N] ").strip().lower() == "y":
+                            queued[:] = queued_switch(name, choice)
                     elif choice:
                         email, displayed = claude_identity(choice)
                         if input(f"  Copy this chat and files Claude read from {name} to {choice} ({email})? [y/N] ").strip().lower() == "y":
@@ -1814,6 +1822,9 @@ def preview(scope, anchor, target):
             skipped.append((location.get("session"), f"Skipped pane {location['channel'][-6:]} · {reason}"))
             continue
         if codex(target):
+            if not state.get("canVerifyCodex"):
+                skipped.append((location.get("session"), f"Skipped pane {location['channel'][-6:]} · relaunch this agent to verify Codex"))
+                continue
             status = "after /exit"
         elif not state.get("id"):
             continue
@@ -1823,7 +1834,11 @@ def preview(scope, anchor, target):
             status = "idle" if resume_args(state["id"]) else WAIT_FOR_SAVE
         identity = [location["channel"], location["launcher"], state["pid"], state.get("id"), source]
         pick = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        rows.append(dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status, pick=pick))
+        row = dict(location, source=source, child=state["pid"], chat=state.get("id"), status=status, pick=pick)
+        if codex(target):
+            # Include the capability in the review stamp so a host downgrade invalidates it.
+            row["canVerifyCodex"] = True
+        rows.append(row)
     return dict(plan_for(scope, target, rows), skipped=skipped, notes=[text for _, text in skipped])
 
 
@@ -1958,6 +1973,7 @@ def panel_call(route, request):
 
 def panel_rows(plan):
     return [dict(place="Pane " + row["channel"][-6:], source=row["source"], status=row["status"],
+                 canVerifyCodex=bool(row.get("canVerifyCodex")),
                  pick=row.get("pick"), sessionKey=row.get("sessionKey"), tab=row.get("tab"), pane=row.get("pane"),
                  paneKey=hashlib.sha256(row["channel"].encode()).hexdigest())
             for row in plan["rows"]]
@@ -2126,6 +2142,12 @@ def viewer(data):
     if result.get("rows"):
         remote_sessions(route["server"], result["rows"])
     if request["op"] == "options" and "key" in result:
+        if codex(request["target"]) and any(not row.get("canVerifyCodex") for row in result["plans"]["rex"]["rows"]):
+            for plan in result["plans"].values():
+                plan["rows"] = []
+            result["notes"].insert(0, "Run cs update on " + clean(route["server"]) + " to verify Codex switches.")
+            result["matched"] = False
+            return result
         remote_sessions(route.get("server"), [row for plan in result.get("plans", {}).values()
                                               for row in plan["rows"]])
         result["matched"] = False
@@ -2217,6 +2239,9 @@ def connected_preview(target):
             peer = dict(label=label, host=remote)
             result = peer_request(peer, "preview", target=target, key=key)
             notes.extend(clean(label) + " · " + note for note in result["notes"])
+            if codex(target) and any(not row.get("canVerifyCodex") for row in result["rows"]):
+                notes.append(clean(label) + " · Run cs update there to verify Codex switches.")
+                continue
             if not result["rows"]:
                 if not result["notes"]:
                     notes.append(clean(label) + " · No eligible chats")
@@ -2314,8 +2339,13 @@ def advance(row, target, cancel=False, expected_key=None):
         if profile_key(target) != expected_key:
             return "skipped · destination login changed"
     if codex(target):
+        if not state.get("canVerifyCodex"):
+            return "skipped · relaunch this agent to verify Codex"
         verify_location(row)
-        contact(launcher, channel, ["next", str(row["child"]), target])
+        selection = ["next", str(row["child"]), target]
+        if expected_key:
+            selection.append(expected_key)
+        contact(launcher, channel, selection)
         return "queued"
     if not state.get("idle"):
         if row.get("fresh"):

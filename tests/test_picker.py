@@ -35,6 +35,32 @@ class PickerTests(unittest.TestCase):
             self.cli["remote"]([str(pid), "test-pane"])
         return json.loads(output.getvalue()).get("profile")
 
+    def test_terminal_switch_requires_confirmation_before_resume_or_queue(self):
+        cli = self.cli["interact"].__globals__
+        current = dict(id="chat", idle=True)
+        tree = object()
+        for source, target, answer, expected in (
+            ("default", "work", "n", None),
+            ("default", "work", "y", ("work", "chat", "verified", tree)),
+            ("default", "codex:default", "", None),
+            ("default", "codex:default", "y", ("codex:default", None, "codex-key", None)),
+            ("codex:default", "codex:work", "n", None),
+            ("codex:default", "codex:work", "y", ("codex:work", None, "codex-key", None)),
+            ("codex:default", "work", "y", ("work", None, None, None)),
+        ):
+            ready = [([0], [], []), ([7], [], [])]
+            with self.subTest(source=source, target=target, answer=answer), patch("builtins.input", side_effect=[answer]) as confirm, \
+                    patch.object(cli["select"], "select", side_effect=ready), \
+                    patch.object(cli["os"], "read", side_effect=[cli["KEY"], b""]), \
+                    patch.object(cli["os"], "kill") as kill, \
+                    patch.dict(cli, menu=lambda *args: contextlib.nullcontext(), snapshot=lambda *args: current,
+                               choose=lambda *args: target, prepare=lambda *args: ("verified", tree),
+                               codex_env=lambda name: {}, codex_launch_key=lambda name, env: "codex-key",
+                               claude_identity=lambda name: ("work@example.org", "verified")):
+                self.assertEqual(cli["interact"](object(), source, 12, 7, None, None), expected)
+                confirm.assert_called_once()
+                self.assertEqual(kill.called, source == "default" and target == "work" and answer == "y")
+
     def test_mac_check_preserves_missing_install_message(self):
         cli = self.cli["compare_macs"].__globals__
         def missing(route, request):
@@ -184,6 +210,49 @@ class PickerTests(unittest.TestCase):
                 cli["viewer"](data)
             data["request"].update(op="switch", scope="pane")
             self.assertTrue(cli["viewer"](data)["verified"])
+
+    def test_codex_group_skips_old_launchers_and_passes_the_reviewed_login_to_the_pane(self):
+        cli = self.cli["advance"].__globals__
+        old = dict(profile="codex:work", pid=8, can_queue=True)
+        new = dict(old, pid=9, canVerifyCodex=True)
+        panes = [(dict(launcher=1, channel="old"), old), (dict(launcher=2, channel="new"), new)]
+        sent = []
+        def contact(pid, channel, selection, timeout=12):
+            if selection:
+                sent.append(selection)
+            return new
+        with patch.dict(cli, terminals=lambda *args: panes, contact=contact, profile_key=lambda _: "approved"):
+            plan = cli["preview"]("all", None, "codex:default")
+            self.assertEqual([row["channel"] for row in plan["rows"]], ["new"])
+            self.assertIn("relaunch", plan["notes"][0])
+            self.assertTrue(cli["panel_rows"](plan)[0]["canVerifyCodex"])
+            self.assertEqual(cli["advance"](plan["rows"][0], "codex:default", expected_key="approved"), "queued")
+            self.assertEqual(sent, [["next", "9", "codex:default", "approved"]])
+
+    def test_older_remote_host_cannot_offer_unverified_codex_switches(self):
+        cli = self.cli["viewer"].__globals__
+        row = dict(source="codex:work", status="after /exit", place="Mini", pick="test")
+        def rex(*args, **kwargs):
+            if args[0] == "hosts":
+                return json.dumps(dict(hosts=[dict(label="Mini", status="reachable")]))
+            return json.dumps(dict(host_id="mini" if args[0] == "-S" else "local"))
+        def peer(*args, **kwargs):
+            return dict(stamp="a", rows=[row], notes=[])
+        def panel(*args):
+            return dict(key="same", plans={scope: peer() for scope in ("pane", "session", "rex")}, notes=[])
+        data = dict(route=dict(server="Mini"), request=dict(op="options", target="codex:default"))
+        with patch.dict(cli, rex=rex, peer_request=peer, panel_call=panel, terminals=lambda *_: [],
+                        profile_key=lambda _: "same"):
+            old = cli["connected_preview"]("codex:default")
+            self.assertFalse(old["peers"])
+            self.assertIn("cs update", old["notes"][0])
+            options = cli["viewer"](data)
+            self.assertFalse(options["matched"])
+            self.assertTrue(all(not plan["rows"] for plan in options["plans"].values()))
+            self.assertIn("cs update", options["notes"][0])
+            row["canVerifyCodex"] = True
+            self.assertEqual(len(cli["connected_preview"]("codex:default")["rows"]), 1)
+            self.assertTrue(cli["viewer"](data)["matched"])
 
     def test_waiting_switch_rechecks_identity_before_sending(self):
         cli = self.cli["advance"].__globals__

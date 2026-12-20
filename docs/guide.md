@@ -86,7 +86,7 @@ Only the reviewed note goes on the Mac clipboard. Clipboard managers may retain 
 
 ## Switch multiple chats
 
-Press **⌘⇧A** and pick the destination account. For one local Claude chat, **Copy this chat & switch** confirms the transfer. For a remote chat, choose **Switch just this chat** and confirm on the review screen. **Switch just this pane** keeps a Codex switch in the current pane.
+Press **⌘⇧A** and pick the destination account. Choose **Switch just this chat** for Claude or **Switch just this pane** for local Codex. Review the destination and confirm before the switch starts or is queued. In the **Ctrl+backslash** picker, type **y** to confirm or press **Enter** to cancel.
 
 **Review** shows which chats will switch. For example, if two chats are in this session and one more is in another session, you’ll see **Review 2 chats in this session** and **Review 3 chats on this Mac**. If both cover the same chats, you only see one choice.
 
@@ -206,7 +206,11 @@ cs --worktree                # Pick a profile, then start in a new worktree
 
 In a fresh interactive zsh shell, standard `claude` and bare `codex` launches use the switcher. Use `command claude` or `command codex` to bypass it. Noninteractive calls, existing aliases or functions, custom homes and some command options can bypass the integration. Use `cs` directly for an unambiguous launch.
 
-**Codex sign-in.** Named profiles such as `codex:work` require a ChatGPT login that Codex can verify. Run `cs login codex:work` to sign in again. Starting `codex:default` directly still lets you sign in for the first time. For a queued switch, Agent Switch checks the destination email when you queue it and again after `/exit`. If the login changes, the new chat stays closed.
+**Codex sign-in.** Named profiles, resumes, launches with a model flag and queued switches require a ChatGPT login with an email address. API-key-only users can run `command codex` directly. Run `cs login codex:work` to sign in again. A bare `codex:default` launch still allows first-time sign-in.
+
+Agent Switch checks the destination email when you queue a switch and again after `/exit`. If the email changes or the launcher updates while you wait, the new chat stays closed. This check cannot distinguish workspaces that use the same email.
+
+Update each Mac. For panes opened before 0.11.7, cancel old queues and relaunch the agent when ready. The updated Rex picker skips older launchers for Codex switches. The in-chat terminal shortcut still uses the running launcher until you relaunch it.
 
 If `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` is set, the local check compares the account Codex reports with and without those variables. If the accounts differ or the check fails, retry from a clean shell. Connected Mac checks still require all three variables to be unset.
 
