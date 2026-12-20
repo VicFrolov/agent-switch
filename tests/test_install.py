@@ -9,6 +9,10 @@ import tempfile
 import unittest
 
 INSTALL = Path(__file__).resolve().parents[1] / "install.sh"
+SOURCES = ("install.sh", "claude-switch", "interactive.zsh", "accounts.lua", "AgentPanel.swift")
+RELEASE_083 = "b34bed4f05b359c9a3157679c890000da4f86127"
+RELEASE_0112 = "4c96851c71d64e479567fff4ebda8b745e7095a7"
+RELEASE_0113 = "95e79557f3b0e058def1148d8b298fd31da41c12"
 
 
 class InstallTests(unittest.TestCase):
@@ -35,11 +39,10 @@ class InstallTests(unittest.TestCase):
         result = subprocess.run([INSTALL, "--compact", *args], env=self.env, capture_output=True, text=True, umask=umask)
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
-    def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
-        self.run_install()
+    def local_updater(self):
         source = self.home / "upstream"
         source.mkdir()
-        for name in ("install.sh", "claude-switch", "interactive.zsh", "accounts.lua", "AgentPanel.swift"):
+        for name in SOURCES:
             (source / name).write_bytes((INSTALL.parent / name).read_bytes())
         def git(*args):
             subprocess.run(["git", *args], cwd=source, env=self.env, capture_output=True, check=True)
@@ -48,11 +51,70 @@ class InstallTests(unittest.TestCase):
         git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "test release")
         env = dict(self.env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
                    GIT_CONFIG_VALUE_0="https://github.com/VicFrolov/agent-switch.git", GIT_ALLOW_PROTOCOL="file")
+        def update():
+            return subprocess.run([self.bin / "cs", "update"], cwd=self.home, env=env, capture_output=True, text=True)
+        return update
+
+    def check_update_from(self, revision, *, rex):
+        # Use the shipped installer and launcher, including their original update behavior.
+        previous = self.home / "previous"
+        previous.mkdir()
+        git = ["git", "-C", str(INSTALL.parent)]
+        offline = dict(self.env, GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1")
+        if subprocess.run([*git, "cat-file", "-e", revision], env=offline, capture_output=True).returncode:
+            self.skipTest(f"Upgrade test needs {revision[:7]} in local Git history")
+        for name in SOURCES:
+            blob = subprocess.run([*git, "show", f"{revision}:{name}"], env=offline, capture_output=True, check=True)
+            (previous / name).write_bytes(blob.stdout)
+        options = ["--compact"] if rex else ["--no-rex"]
+        subprocess.run(["/bin/sh", previous / "install.sh", *options], env=self.env, capture_output=True, check=True)
+        (self.bin / "xcode-select").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "xcode-select").chmod(0o700)
+        update = self.local_updater()
+        launcher = self.bin / "claude-switch"
+        picker = self.init.parent / "accounts.lua"
+        edited = picker if rex else launcher
+        original = edited.read_bytes()
+        modified = original + (b"\n-- local edit\n" if rex else b"\n# local edit\n")
+        edited.write_bytes(modified)
+        rejected = update()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(f"{edited.name} has local changes", rejected.stderr)
+        self.assertEqual(edited.read_bytes(), modified)
+        edited.write_bytes(original)
+
+        result = update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(launcher.read_bytes(), (INSTALL.parent / launcher.name).read_bytes())
+        if rex:
+            self.assertEqual(picker.read_bytes(), (INSTALL.parent / picker.name).read_bytes())
+        else:
+            self.assertFalse(picker.exists())
+
+    def test_update_from_083_shell_only(self):
+        self.check_update_from(RELEASE_083, rex=False)
+
+    def test_update_from_083_with_rex(self):
+        self.check_update_from(RELEASE_083, rex=True)
+
+    def test_update_from_0112_shell_only(self):
+        self.check_update_from(RELEASE_0112, rex=False)
+
+    def test_update_from_0112_with_rex(self):
+        self.check_update_from(RELEASE_0112, rex=True)
+
+    def test_update_from_0113_shell_only(self):
+        self.check_update_from(RELEASE_0113, rex=False)
+
+    def test_update_from_0113_with_rex(self):
+        self.check_update_from(RELEASE_0113, rex=True)
+
+    def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
+        self.run_install()
+        update = self.local_updater()
         marker = self.state / "picker.json"
         marker.write_text('{"claude":"session"}')
         before = self.zsh.read_bytes(), self.init.read_bytes()
-        def update():
-            return subprocess.run([self.bin / "cs", "update"], cwd=self.home, env=env, capture_output=True, text=True)
         # Stand-ins for the Swift toolchain: first missing, then able to build.
         def toolchain(selected):
             for name, script in (("xcode-select", f"#!/bin/sh\nexit {0 if selected else 1}\n"),
