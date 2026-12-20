@@ -12,6 +12,7 @@ struct Choice: Decodable, Identifiable {
     let pick, sessionKey, sessionName, paneName, machine: String?
     let tab, pane: Int?
     let subtitle, detail, symbol, age, details, provider: String?
+    let updatedAt: TimeInterval?
     let meters: [Meter]?
     let active: Bool?
 }
@@ -66,6 +67,7 @@ struct Reading: Decodable {
     let name: String
     let meters: [Meter]?
     let age, details: String?
+    let updatedAt: TimeInterval?
 }
 
 struct TokenRow: Decodable {
@@ -572,9 +574,21 @@ struct Panel: View {
         }
     }
 
+    func updateTime(_ timestamp: TimeInterval) -> String {
+        let date = Date(timeIntervalSince1970: timestamp)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = Calendar.current.isDateInToday(date) ? "h:mm a" : "MMM d, h:mm a"
+        return format.string(from: date)
+    }
+
     func row(_ item: Choice, _ index: Int) -> some View {
         let reading = readings[item.id]
         let bars = reading.map { $0.meters ?? [] } ?? item.meters ?? []
+        let updated = reading == nil ? item.updatedAt : reading?.updatedAt
+        let stamp = updated.map(updateTime)
+        let stale = updated.map { Date().timeIntervalSince1970 - $0 >= 300 } ?? false
+        let age = reading == nil ? item.age : reading?.age
         let highlighted = index == selected
         let tint: Color
         let icon: String
@@ -598,14 +612,24 @@ struct Panel: View {
                                 .fixedSize()
                         }
                     }
-                    if accounts, let problem = matches?.first(where: { $0.name == item.id && !$0.match }) {
-                        Text(problem.detail).font(.system(size: 12)).foregroundStyle(.orange)
-                            .lineLimit(2).help(problem.detail)
-                    } else if let subtitle = item.subtitle {
-                        let age = reading?.age ?? item.age
-                        Text(subtitle + (age.map { "  ·  " + $0 } ?? ""))
-                            .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
-                            .allowsTightening(true).minimumScaleFactor(0.9)
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        if accounts, let problem = matches?.first(where: { $0.name == item.id && !$0.match }) {
+                            Text(problem.detail).font(.system(size: 12)).foregroundStyle(.orange)
+                                .lineLimit(2).help(problem.detail)
+                        } else if let subtitle = item.subtitle {
+                            Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+                                .lineLimit(2).allowsTightening(true).minimumScaleFactor(0.9)
+                        }
+                        if let stamp {
+                            HStack(spacing: 3) {
+                                Image(systemName: stale ? "clock.badge.exclamationmark" : "clock")
+                                Text(stamp).monospacedDigit()
+                            }.font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize()
+                             .accessibilityElement(children: .ignore)
+                             .accessibilityLabel("Last updated at " + stamp)
+                        } else if let age {
+                            Text(age).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Spacer(minLength: 2)
@@ -630,7 +654,8 @@ struct Panel: View {
              .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
-        }.help([item.title, item.subtitle, reading?.details ?? item.details ?? item.detail].compactMap { $0 }.joined(separator: " · "))
+        }.help([item.title, item.subtitle, stamp.map { "Last updated at " + $0 },
+                reading == nil ? (item.details ?? item.detail) : reading?.details].compactMap { $0 }.joined(separator: " · "))
     }
 }
 

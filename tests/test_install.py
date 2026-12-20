@@ -129,6 +129,12 @@ class InstallTests(unittest.TestCase):
     def test_update_from_0116_with_rex(self):
         self.check_update_from("v0.11.6", rex=True)
 
+    def test_update_from_0117_shell_only(self):
+        self.check_update_from("v0.11.7", rex=False)
+
+    def test_update_from_0117_with_rex(self):
+        self.check_update_from("v0.11.7", rex=True)
+
     def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
         self.run_install()
         update = self.local_updater()

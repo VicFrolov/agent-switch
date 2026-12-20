@@ -502,11 +502,11 @@ local function account_items(state)
   for _, item in ipairs(state.profiles) do
     local active = item.name == state.profile
     local subtitle = item.name:sub(1, 6) == "codex:" and "OpenAI Codex" or item.email or "Claude Code"
-    if item.duplicate then subtitle = subtitle .. "  ·  Same login as " .. item.duplicate end
+    if item.duplicate then subtitle = subtitle .. (native and "\n" or "  ·  ") .. "Same login as " .. item.duplicate end
     table.insert(items, {id = item.name, title = title(item.name), active = active,
       provider = item.name:sub(1, 6) == "codex:" and "codex" or "claude",
       subtitle = subtitle, meters = item.meters and #item.meters > 0 and item.meters or nil,
-      age = item.age, details = item.details, detail = item.usage or "Refresh usage"})
+      age = item.age, updatedAt = item.updatedAt, details = item.details, detail = item.usage or "Refresh usage"})
   end
   if state.queued then
     table.insert(items, {id = "!", title = "Cancel switch to " .. title(state.queued), subtitle = "Queued for /exit"})
