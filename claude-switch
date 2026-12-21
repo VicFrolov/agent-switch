@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.8"
+VERSION = "0.11.9"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -1720,6 +1720,14 @@ def rex(*args, timeout=None):
     binary = shutil.which("rex")
     if not binary and os.getenv("REX_BIN_DIR"):
         binary = Path(os.environ["REX_BIN_DIR"]) / "rex"
+    if not binary:
+        # Rex background actions run with a short PATH. Use the path the installer recorded.
+        try:
+            recorded = Path((HOME / ".config/claude-switch/.rex-path").read_text().strip())
+        except OSError:
+            recorded = None
+        if recorded and recorded.is_file() and os.access(recorded, os.X_OK):
+            binary = recorded
     if not binary:
         binary = HOME / "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
         if not binary.is_file():
