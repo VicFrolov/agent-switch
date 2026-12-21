@@ -155,13 +155,17 @@ local function open(initial, ...)
   state = initial
   state.profiles = {{name = "default", usage = "5h 70% used", duplicate = initial.duplicate}, {name = "personal"}, {name = "codex:default"}, {name = "codex:team"}}
   state.profiles[2].identity = initial.displayed
+  state.profiles[1].updatedAt = 1774440000
   questions, responses = {}, {...}
   command, focused, split, paste = nil, nil, nil, nil
   action({session_id = "session", block_id = here})
   local count = 0
   for _, row in ipairs(questions[1].items) do
     assert(row.id ~= "settings" and row.id ~= "*" and row.id ~= "+codex")
-    if row.id == "default" then assert(row.detail == "5h 70% used") end
+    if row.id == "default" then
+      assert(row.detail == "5h 70% used")
+      if initial.native then assert(row.updatedAt == 1774440000) end
+    end
     if row.active then
       count = count + 1
       assert(row.id == state.profile and row.provider and not row.subtitle:find("Active here"))

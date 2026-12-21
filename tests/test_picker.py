@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 
@@ -768,6 +768,101 @@ class PickerTests(unittest.TestCase):
         with patch("subprocess.Popen") as spawn:
             self.cli["claude_usage"]("default")
             spawn.assert_not_called()
+
+    def set_logins(self, *, user="account", org="org"):
+        login = dict(emailAddress="sam@example.org", accountUuid="account", organizationUuid="org")
+        (self.default.parent / ".claude.json").write_text(json.dumps({"oauthAccount": login}))
+        login.update(emailAddress="SAM@example.org", accountUuid=user, organizationUuid=org)
+        (self.other / ".claude.json").write_text(json.dumps({"oauthAccount": login}))
+
+    def test_aliases_share_the_latest_reading_and_clock_in_both_pickers(self):
+        self.set_logins()
+        cli = self.cli["profiles"].__globals__
+        now = int(time.time())
+        reset = now + 86400
+        with patch("time.time", return_value=now - 37 * 3600):
+            cli["save_usage"]("default", [(10080, 79, reset)])
+        with patch("time.time", return_value=now):
+            cli["save_usage"]("work", [(10080, 88, reset)])
+            for picker in ("profiles", "panel_profiles"):
+                read = Mock(wraps=cli["read_usage"])
+                with patch.dict(cli, codex_names=lambda: [], read_usage=read):
+                    first, second = cli[picker]()
+                read.assert_called_once_with(cli["cache_file"]("default"))
+                self.assertEqual(first["updatedAt"], now)
+                self.assertEqual(second["updatedAt"], now)
+                self.assertEqual(first["meters"], second["meters"])
+                self.assertEqual(first["meters"][0]["percent"], 88)
+            self.assertFalse(cli["needs_refresh"]("default"))
+            self.assertFalse(cli["needs_refresh"]("work"))
+            self.assertNotIn("sam@", str(cli["cache_file"]("work")))
+            self.assertNotIn("sam@", cli["cache_file"]("work").read_text().lower())
+
+    def test_duplicate_refresh_tries_other_trusted_folder_and_stops_at_first_success(self):
+        self.set_logins()
+        cli = self.cli["refresh_usage"].__globals__
+        calls = []
+        def probe(name):
+            calls.append(name)
+            if name == "default" and len(calls) == 1:
+                return
+            return cli["save_usage"](name, [(300, 22, int(time.time()) + 600)])
+        with patch.dict(cli, claude_usage=probe, codex_names=lambda: []):
+            cli["refresh_usage"]()
+            self.assertEqual(calls, ["default", "work"])
+            cli["refresh_usage"]()
+            self.assertEqual(calls, ["default", "work"])
+            cli["refresh_usage"](force=True)
+            self.assertEqual(calls, ["default", "work", "default"])
+
+    def test_same_email_never_shares_limits_across_accounts_organizations_or_incomplete_logins(self):
+        reset = int(time.time()) + 86400
+        for user, org in (("account", "other"), ("other", "org"), (None, "org"), ("account", None)):
+            with self.subTest(user=user, org=org):
+                self.set_logins(user=user, org=org)
+                self.cli["save_usage"]("default", [(300, 79, reset)])
+                self.assertNotEqual(self.cli["cache_file"]("default"), self.cli["cache_file"]("work"))
+                self.assertNotIn("work", self.cli["duplicate_logins"]())
+                self.assertFalse(self.cli["usage"]("work"))
+        for directory in (self.default.parent, self.other):
+            (directory / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "sam@example.org"}}))
+        self.cli["save_usage"]("default", [(300, 79, reset)])
+        self.assertFalse(self.cli["usage"]("work"))
+
+    def test_old_status_line_cannot_save_usage_after_a_login_change(self):
+        self.set_logins()
+        home = self.default.parent
+        installed = home / ".local/bin/claude-switch"
+        installed.parent.mkdir()
+        installed.symlink_to(Path(self.cli["__file__"]).resolve())
+        with patch.object(Path, "cwd", return_value=home), self.cli["metered_args"]("work", []) as args:
+            command = json.loads(Path(args[1]).read_bytes())["statusLine"]["command"]
+            self.set_logins(org="different")
+            payload = {"rate_limits": {"seven_day": {"used_percentage": 79, "resets_at": int(time.time()) + 600}}}
+            subprocess.run(["/bin/sh", "-c", command], cwd=home, env=dict(os.environ, HOME=str(home)),
+                           input=json.dumps(payload).encode(), capture_output=True, check=True)
+            self.assertFalse(self.cli["usage"]("work"))
+            self.assertFalse(self.cli["usage"]("default"))
+
+    def test_failed_refresh_keeps_last_success_time_and_marks_old_readings(self):
+        from datetime import datetime
+        self.set_logins()
+        cli = self.cli["refresh_usage"].__globals__
+        now = int(datetime(2026, 7, 1, 15, 7).timestamp())
+        reset = now + 86400
+        with patch("time.time", return_value=now):
+            cli["save_usage"]("work", [(10080, 88, reset)])
+            self.assertEqual(cli["usage"]("default")["age"], "Updated 3:07 PM")
+        with patch("time.time", return_value=now + 300), patch.dict(cli, codex_names=lambda: [],
+                claude_usage=lambda name: cli["save_usage"](name, [])):
+            self.assertTrue(cli["needs_refresh"]("work"))
+            cli["refresh_usage"](force=True)
+            self.assertEqual(cli["usage"]("default")["updatedAt"], now)
+            self.assertEqual(cli["usage"]("work")["age"], "Cached 3:07 PM")
+        with patch("time.time", return_value=reset - 1):
+            self.assertEqual(cli["usage"]("default")["age"], "Cached Jul 1, 3:07 PM")
+        with patch("time.time", return_value=reset):
+            self.assertFalse(cli["usage"]("work"))
 
     def test_claude_limit_cache_is_private_and_preserves_existing_status_line(self):
         home = self.default.parent

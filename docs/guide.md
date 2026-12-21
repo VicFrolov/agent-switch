@@ -155,7 +155,9 @@ Each Mac handles its own queue. A disconnect can leave some hosts switched and o
 
 Press **⌘⇧A** to see how much of each plan limit you have **used** and when it resets in your Mac’s local time. Resets use local calendar days, such as **Today at 6:30 PM**, **Tomorrow at 9:00 AM**, or **In 3 days at 2:30 PM**. For example, **5h 30%** means 70% remains in the five-hour window. The context window measures a single chat.
 
-Readings older than five minutes refresh when you open the picker. **Refresh** (⌘R) or `cs --usage` checks again. If a reading is unavailable, the picker keeps the last unexpired reading and its age. You can still switch accounts.
+The clock beside each account shows the last successful reading in your local time. Hover for details. Readings at least five minutes old refresh when you open the picker. **Refresh** (⌘R) or `cs --usage` checks again. If a check fails, the clock stays unchanged and expired limits disappear.
+
+Claude nicknames for the same account and organization share one reading on each Mac. If one nickname can’t refresh, the switcher tries another matching nickname. Separate organizations and profiles with incomplete identity information keep independent readings.
 
 - **Claude** checks the built-in [`/usage` screen](https://code.claude.com/docs/en/commands) in a separate, short-lived [safe-mode CLI](https://code.claude.com/docs/en/cli-reference) for each profile. No model prompt is sent. The check needs a project that profile already trusts in the current directory or a running Claude session. It never accepts trust prompts. It reads the five-hour and all-model weekly limits on supported English screens. A model-specific week or extra credits can have separate limits.
 - New managed Claude sessions also receive [status line readings](https://code.claude.com/docs/en/statusline) after a response on supported plans. A temporary settings file forwards input to your existing status command. Project status line overrides and custom settings files can prevent this. Your Claude settings remain unchanged.

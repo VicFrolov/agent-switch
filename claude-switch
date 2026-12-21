@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.7"
+VERSION = "0.11.8"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -236,13 +236,13 @@ def label(name):
 
 
 def duplicate_logins():
-    by_email = {}
+    by_identity = {}
     for name in names():
-        email = claude_email(name).casefold()
-        if email:
-            by_email.setdefault(email, []).append(name)
+        _, key = claude_identity(name)
+        if key:
+            by_identity.setdefault(key, []).append(name)
     return {name: ", ".join(n for n in group if n != name)
-            for group in by_email.values() if len(group) > 1 for name in group}
+            for group in by_identity.values() if len(group) > 1 for name in group}
 
 
 def environment(name, *, link=True):
@@ -327,7 +327,6 @@ def login(name, new, options=(), *, replace=False):
     print(f"Sign in to {name} in Claude's browser window.", flush=True)
     if subprocess.call([CLAUDE, "auth", "login", *args], env=environment(name)):
         raise Problem(f"Sign-in unfinished. Retry with cs login {name}.")
-    cache_file(name).unlink(missing_ok=True)
     status = check_login(name)
     email = status.get("email")
     if not isinstance(email, str) or "@" not in email:
@@ -486,6 +485,10 @@ def inspect_pane(pid, block, selection, process="", timeout=12):
 
 
 def cache_file(name):
+    if not codex(name):
+        # Only a complete account and organization match can share a reading.
+        _, key = claude_identity(name)
+        name = key if key and key.startswith("claude:") else f"profile:{name}:{key or 'unknown'}"
     return ROOT / ("usage-" + name + ".json")
 
 
@@ -787,22 +790,24 @@ def show_breakdown(name, period, report):
             print(f"  {tokens / max(total, 1):6.1%}  {tokens:>13,}  {tag}")
 
 
-def save_usage(name, windows, tokens=None):
+def save_usage(name, windows, tokens=None, *, expected=None):
     now = int(time.time())
     valid = [[mins, used, reset] for mins, used, reset in windows
              if type(mins) is int and mins > 0 and type(used) in (int, float) and 0 <= used <= 100
              and type(reset) is int and reset > now]
-    if not valid and not codex(name):
-        return
+    if not valid and not (codex(name) and type(tokens) is int and tokens >= 0):
+        return False
+    path = cache_file(name)
+    if expected is not None and path != expected:
+        return False
     record = dict(at=now, windows=sorted(valid))
     if type(tokens) is int and tokens >= 0:
         record["tokens"] = tokens
-    if not codex(name):
-        record["account"] = hashlib.sha256(label(name).encode()).hexdigest()
-    write_json(cache_file(name), record)
+    write_json(path, record)
+    return True
 
 
-def claude_meter(name, passthrough):
+def claude_meter(name, passthrough, expected=None):
     raw = sys.stdin.buffer.read()
     if passthrough:
         sys.stdout.buffer.write(raw)
@@ -814,7 +819,7 @@ def claude_meter(name, passthrough):
         for field, minutes in (("five_hour", 300), ("seven_day", 10080)):
             limit = limits.get(field) or {}
             windows.append((minutes, limit.get("used_percentage"), limit.get("resets_at")))
-        save_usage(name, windows)
+        save_usage(name, windows, expected=expected)
     except (OSError, ValueError, AttributeError, TypeError):
         # Missing usage must never break a user's existing status line.
         return
@@ -848,7 +853,7 @@ def metered_args(name, args):
         if not isinstance(status, dict) or (status and status.get("type") != "command"):
             raise ValueError
         old = status.get("command")
-        command = f'"$HOME/.local/bin/claude-switch" _meter {name}'
+        command = f'"$HOME/.local/bin/claude-switch" _meter {name} {shlex.quote(cache_file(name).name)}'
         if old:
             command += " pipe | /bin/sh -c " + shlex.quote(old)
         overlay["statusLine"] = dict(status, type="command", command=command)
@@ -924,6 +929,7 @@ def claude_windows(output):
 
 
 def claude_usage(name):
+    expected = cache_file(name)
     directory = claude_directory(name)
     if not directory or not CLAUDE.is_file():
         return
@@ -959,9 +965,8 @@ def claude_usage(name):
                 if b"%" in data:
                     windows = claude_windows(data)
                     if windows and (len(windows) == 2 or b"credits" in data or b"contributing" in data):
-                        save_usage(name, windows)
-                        return
-            save_usage(name, claude_windows(data))
+                        return save_usage(name, windows, expected=expected)
+            return save_usage(name, claude_windows(data), expected=expected)
         finally:
             # Close only this disposable CLI. No keystrokes go to a user's terminal.
             if process.poll() is None:
@@ -1055,29 +1060,42 @@ def refresh_usage(force=False):
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not force:
                 return
+        refreshed = set()
         for name in names() + codex_names():
-            if not force and not needs_refresh(name):
+            path = cache_file(name)
+            if path in refreshed or (not force and not needs_refresh(name)):
                 continue
             with contextlib.suppress(Problem, OSError, ValueError, TypeError, AttributeError):
                 if codex(name):
                     codex_usage(name)
-                else:
-                    claude_usage(name)
+                elif claude_usage(name):
+                    # A failed probe must still let a second nickname try its trusted folder.
+                    refreshed.add(path)
 
 
 def needs_refresh(name):
     # The Rex GUI can have a minimal PATH. codex_env resolves the login shell when refreshing.
     if codex(name) and not codex_home(name).is_dir():
         return False
-    return time.time() - read_json(cache_file(name)).get("at", 0) > 300 or not usage(name)
+    return time.time() - usage(name).get("updatedAt", 0) >= 300
 
 
-def usage(name):
+def usage(name, *, snapshot=None):
+    path = cache_file(name)
+    if snapshot is None:
+        return read_usage(path)
+    if path not in snapshot:
+        snapshot[path] = read_usage(path)
+    return snapshot[path]
+
+
+def read_usage(path):
     from datetime import datetime
-    data = read_json(cache_file(name))
-    if not data or (not codex(name) and data.get("account") != hashlib.sha256(label(name).encode()).hexdigest()):
-        return {}
+    data = read_json(path)
     now = int(time.time())
+    at = data.get("at")
+    if type(at) is not int or not 0 < at <= now:
+        return {}
     today = datetime.fromtimestamp(now).date()
     parts, details, meters = [], [], []
     try:
@@ -1102,15 +1120,12 @@ def usage(name):
             details.append(f'{data["tokens"]:,} lifetime tokens')
         if not parts and not details:
             return {}
-        minutes = max(0, (now - data["at"]) // 60)
-        age = "now" if minutes == 0 else f"{minutes}m ago"
-        if minutes >= 60:
-            age = f"{minutes // 60}h ago"
+        updated = datetime.fromtimestamp(at)
+        clock = updated.strftime("%-I:%M %p" if updated.date() == today else "%b %-d, %-I:%M %p")
+        age = ("Cached " if now - at >= 300 else "Updated ") + clock
         summary = "  ·  ".join(parts) + " used" if parts else "No limit reported"
-        if minutes >= 5:
-            age = "Cached " + age
         return {"usage": summary + "  ·  " + age, "details": "  ·  ".join(details),
-                "meters": meters, "age": age, "tokens": data.get("tokens")}
+                "meters": meters, "age": age, "updatedAt": at, "tokens": data.get("tokens")}
     except (ValueError, TypeError, KeyError, OSError, OverflowError):
         return {}
 
@@ -1277,9 +1292,10 @@ def scope_plans(anchor, session, target):
 
 def profiles():
     duplicates = duplicate_logins()
+    snapshot = {}
     rows = []
     for name in names() + codex_names():
-        row = dict(name=name, **usage(name))
+        row = dict(name=name, **usage(name, snapshot=snapshot))
         if codex(name):
             row["email"] = label(name)
         else:
@@ -2102,7 +2118,8 @@ def panel_request(request, session, block):
 
 def panel_profiles():
     # Keep email addresses, session metadata and credentials on the host.
-    return [dict(name=name, identity=claude_identity(name)[1] or "", **usage(name)) for name in names()] + [
+    snapshot = {}
+    return [dict(name=name, identity=claude_identity(name)[1] or "", **usage(name, snapshot=snapshot)) for name in names()] + [
         dict(name=name, **usage(name)) for name in codex_names()]
 
 
@@ -2869,9 +2886,11 @@ def main(args):
         print("{}")
     elif args[0] == "_scopes" and len(args) == 4:
         print(json.dumps(scope_plans(*args[1:])))
-    elif args[0] == "_meter" and len(args) in (2, 3):
+    elif args[0] == "_meter" and len(args) in (2, 3, 4):
         if args[1] in names():
-            claude_meter(args[1], args[2:] == ["pipe"])
+            # Already-running agents may have a status command without the launch identity.
+            expected = ROOT / args[2] if len(args) >= 3 and args[2] != "pipe" else None
+            claude_meter(args[1], args[-1] == "pipe" and len(args) > 2, expected)
     elif args[0] in ("--breakdown", "_breakdown"):
         if len(args) > 3:
             raise Problem("Use cs --breakdown [Claude nickname] [5h|24h|7d].")
