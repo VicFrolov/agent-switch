@@ -7,7 +7,8 @@ local function rex_binary()
   local path = assert(io.open(os.getenv("HOME") .. "/.config/claude-switch/.rex-path", "r"))
   local binary = path:read("*l")
   path:close()
-  return assert(binary, "Run cs update to restore the Rex path.")
+  assert(binary and binary:sub(1, 1) == "/" and binary:sub(-4) == "/rex", "Run cs update to restore the Rex path.")
+  return binary
 end
 
 local function process(id)
@@ -502,8 +503,8 @@ local function account_items(state)
   for _, item in ipairs(state.profiles) do
     local active = item.name == state.profile
     local subtitle = item.name:sub(1, 6) == "codex:" and "OpenAI Codex" or item.email or "Claude Code"
-    if item.duplicate then subtitle = subtitle .. (native and "\n" or "  ·  ") .. "Same login as " .. item.duplicate end
-    table.insert(items, {id = item.name, title = title(item.name), active = active,
+    if item.duplicate and not native then subtitle = subtitle .. "  ·  Same login as " .. item.duplicate end
+    table.insert(items, {id = item.name, title = title(item.name), active = active, identity = item.identity,
       provider = item.name:sub(1, 6) == "codex:" and "codex" or "claude",
       subtitle = subtitle, meters = item.meters and #item.meters > 0 and item.meters or nil,
       age = item.age, updatedAt = item.updatedAt, details = item.details, detail = item.usage or "Refresh usage"})

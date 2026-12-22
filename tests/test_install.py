@@ -135,6 +135,12 @@ class InstallTests(unittest.TestCase):
     def test_update_from_0117_with_rex(self):
         self.check_update_from("v0.11.7", rex=True)
 
+    def test_update_from_0118_shell_only(self):
+        self.check_update_from("v0.11.8", rex=False)
+
+    def test_update_from_0118_with_rex(self):
+        self.check_update_from("v0.11.8", rex=True)
+
     def test_update_downloads_main_without_touching_the_checkout_or_account_data(self):
         self.run_install()
         update = self.local_updater()
@@ -267,6 +273,11 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
         self.assertEqual(list(target.iterdir()), [])
         self.assertFalse((self.bin / "cs").is_symlink())
+
+    def test_rex_path_is_absolute_even_for_relative_path_entries(self):
+        self.env["PATH"] = os.path.relpath(self.bin, INSTALL.parent) + os.pathsep + self.env["PATH"]
+        self.run_install()
+        self.assertEqual((self.home / ".config/claude-switch/.rex-path").read_text(), str(self.bin / "rex"))
 
     def test_repeat_install_and_uninstall_preserve_config_and_logins(self):
         self.run_install()

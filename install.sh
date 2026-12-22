@@ -52,6 +52,8 @@ elif not args.uninstall and shutil.which("cs"):
 # Only replace the shipped versions from earlier releases.
 old = {
     launcher: {
+        "c3f1943f2d5ca4dfa6b00c1e8d7733c99cccc83deadd45cd0bba0d8fa10ff768",
+        "3133f4542c57a4c93e0ee25e585ba7c0969f41a85ead4586bf43067ab414209b",
         "1175bf525294546d787d237beb8616b032527bfa406ce202b156f87db7cf825e",
         "51b95974912907b5c07634e05f0383b871bd52827204b615b07ba08120c4fcbf",
         "ef1fd748f94e37f4c367250085c4b241e7913f5fccd9f8e7a7c3778e8817e4b9",
@@ -91,6 +93,8 @@ old = {
     },
     interactive: {"fc7af08471549144886f5a92502258f2623504a4426f635672786d732452c214"},
     picker: {
+        "55c1390ea77b330eb6c438ab6499ab2e51bfc8e0ef8b41925b324faf26577019",
+        "a47434551798125e8abfab5e777c836ffaf8d97940aab1ea35e505ceb561a01d",
         "e97e932df3236dcfcaf95a7c0f8bb1c623c768399bf7c43d97d43b6d7fa11cbd",
         "d25389e22c588a4551e8c6cca1b3d6c721dd0c8b3183cd5c320e4b5c1bddcaeb",
         "6a687605134159c265f4be1f81d18d07d3b0a6459b2349fc7a6b1c5381dffe75",
@@ -231,7 +235,7 @@ def plan_panel():
 
 
 if use_rex:
-    plan(interactive.parent / ".rex-path", None if args.uninstall else os.fsencode(shutil.which("rex")))
+    plan(interactive.parent / ".rex-path", None if args.uninstall else os.fsencode(os.path.abspath(shutil.which("rex"))))
     plan_panel()
 
 link_before = shortcut.is_symlink()

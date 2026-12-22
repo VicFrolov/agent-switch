@@ -8,9 +8,9 @@ Switch **Anthropic Claude Code** or **OpenAI Codex** accounts in one macOS termi
 
 ## Switch accounts in Rex
 
-Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts**. Check [usage and reset times](docs/guide.md#account-usage), then pick an account. ✓ marks the active one.
+Press <kbd>⌘ Cmd</kbd> + <kbd>⇧ Shift</kbd> + <kbd>A</kbd> to open **Agent Accounts**. Choose **Claude** or **Codex**, check [usage and reset times](docs/guide.md#account-usage), then pick an account. ✓ marks the active one. Nicknames for the same Claude account and organization share a row.
 
-**Using two Macs?** The panel names the Mac hosting your chat. **Check Macs** compares logins. A missing profile only affects that Mac. To switch across Macs, match the agent, nickname, login and Claude organization. [How it works](docs/guide.md#remote-rex-sessions)
+**Using two Macs?** A green dot means that Mac verified the login under that nickname. Hover over a gray dot to see why it couldn’t. **Check Macs** shows every saved nickname. [How it works](docs/guide.md#remote-rex-sessions)
 
 **Where did my Claude tokens go?** Click the chart beside a Claude account or highlight it and press **⌘U**. [Explore sessions, agents and activity](docs/guide.md#claude-token-breakdown) on this Mac without switching.
 

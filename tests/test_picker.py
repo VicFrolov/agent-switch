@@ -120,10 +120,11 @@ class PickerTests(unittest.TestCase):
                 cli["host_request"](dict(request, op="start", key="same"))
 
     def test_account_comparison_unions_profiles_and_keeps_the_provider(self):
-        local = {"work": {"key": "shared"}, "codex:work": {"key": "codex"}, "default": {"key": "a"},
-                 "personal": {"key": "shared"}, "third": {"issue": "Signed out"}}
-        remote = {"work": {"key": "shared"}, "default": {"key": "b"}, "third": {"key": "other"},
-                  "codex:personal": {"key": "shared"}, "unknown": {"issue": "Couldn’t verify login"}}
+        shared = "claude:" + "c" * 64
+        local = {"work": {"key": shared}, "codex:work": {"key": "e" * 64}, "default": {"key": "claude:" + "a" * 64},
+                 "personal": {"key": shared}, "third": {"issue": "Signed out"}}
+        remote = {"work": {"key": shared}, "default": {"key": "claude:" + "b" * 64}, "third": {"key": "claude:" + "d" * 64},
+                  "codex:personal": {"key": "c" * 64}, "unknown": {"issue": "Couldn’t verify login"}}
         rows = {r["name"]: r for r in self.cli["compare_accounts"](local, remote, "Mini")}
         self.assertEqual([k for k, r in rows.items() if r["match"]], ["work"])
         self.assertIn("Mini · Missing · cs add codex:work", rows["codex:work"]["detail"])
@@ -774,6 +775,101 @@ class PickerTests(unittest.TestCase):
         (self.default.parent / ".claude.json").write_text(json.dumps({"oauthAccount": login}))
         login.update(emailAddress="SAM@example.org", accountUuid=user, organizationUuid=org)
         (self.other / ".claude.json").write_text(json.dumps({"oauthAccount": login}))
+
+    def test_presence_for_aliases_uses_verified_local_email_without_exporting_it(self):
+        self.set_logins()
+        cli = self.cli["account_presence"].__globals__
+        key = cli["claude_identity"]("default")[1]
+        expected = {"default": key, "work": key, "codex:default": ""}
+        codex_key = cli["account_key"]("sam@example.org")
+        peer = {"default": {"key": key}, "codex:default": {"key": codex_key}}
+        login = {"email": "sam@example.org", "orgId": "org"}
+        with patch.dict(cli, check_login=lambda *a, **kw: login, codex_usage=lambda *a, **kw: login["email"],
+                        CODEX_PROVIDER_ENV=(),
+                        mac_inventories=lambda route: [("Mini", peer, "")]):
+            local = cli["account_presence"]({}, expected)
+            remote = cli["account_presence"]({"server": "Mini"}, {"default": key, "codex:default": ""})
+            self.assertNotIn("@", json.dumps(cli["identities"]()))
+        for report in (local, remote):
+            for name in ("default", "codex:default"):
+                row = report["accounts"][name]
+                self.assertEqual(row["email"].lower(), login["email"])
+                self.assertEqual([s["host"] for s in row["machines"]], ["This Mac", "Mini"])
+                self.assertTrue(all(s["ready"] for s in row["machines"]))
+            self.assertNotIn("@", json.dumps(report["rows"]))
+        alias = local["accounts"]["work"]
+        self.assertEqual([s["ready"] for s in alias["machines"]], [True, False])
+        self.assertIn("nickname", alias["machines"][1]["detail"])
+
+    def test_presence_never_guesses_by_name_email_or_provider(self):
+        cli = self.cli["account_presence"].__globals__
+        key = "claude:" + "a" * 64
+        altered = "claude:" + "b" * 64
+        incomplete = cli["account_key"]("first@example.org")
+        here = {"default": dict(key=key, email="first@example.org"),
+                "work": dict(key=incomplete, email="first@example.org"),
+                "codex:default": dict(key=incomplete, email="first@example.org")}
+        for name, saved, other in (("default", altered, altered), ("work", incomplete, incomplete),
+                                   ("codex:default", "", key), ("codex:default", "", "c" * 64)):
+            peer = {name: dict(key=other, email="forged@example.org")}
+            with self.subTest(name=name, key=other), patch.dict(
+                    cli, identities=lambda **kw: here, mac_inventories=lambda route: [("Mini", peer, "")]):
+                result = cli["account_presence"]({"server": "Mini"}, {name: saved})
+                entry = result["accounts"][name]
+                self.assertIsNone(entry["email"])
+                self.assertFalse(entry["machines"][0]["ready"])
+                self.assertNotIn("forged", json.dumps(result))
+                if name == "work" or other == key:
+                    self.assertFalse(entry["machines"][1]["ready"])
+                    self.assertFalse(any(r["match"] for r in result["rows"]))
+
+    def test_open_picker_cannot_label_changed_account_with_previous_identity(self):
+        cli = self.cli["account_presence"].__globals__
+        saved, current = "claude:" + "a" * 64, "claude:" + "b" * 64
+        here = {"default": dict(key=current, email="new@example.org")}
+        with patch.dict(cli, identities=lambda **kw: here, mac_inventories=lambda route: []):
+            account = cli["account_presence"]({}, {"default": saved})["accounts"]["default"]
+        self.assertIsNone(account["email"])
+        self.assertFalse(account["machines"][0]["ready"])
+
+    def test_presence_keeps_offline_and_missing_macs_gray_and_preserves_local_switching(self):
+        cli = self.cli["account_presence"].__globals__
+        key = "claude:" + "a" * 64
+        here = {"default": dict(key=key, email="valid@example.org")}
+        peers = [("Office", {}, "Offline"), ("Desk", {"default": {"issue": "Signed out"}}, ""),
+                 ("Server", {}, "")]
+        with patch.dict(cli, identities=lambda **kw: here, mac_inventories=lambda route: peers):
+            states = cli["account_presence"]({}, {"default": key})["accounts"]["default"]["machines"]
+        self.assertEqual([s["ready"] for s in states], [True, False, False, False])
+        self.assertEqual([s["detail"] for s in states[1:3]], ["Offline", "Signed out"])
+
+    def test_remote_presence_request_sends_no_local_identity_data(self):
+        cli = self.cli["account_presence"].__globals__
+        key = "claude:" + "a" * 64
+        route = {"server": "Mini", "host": "id"}
+        check = Mock(return_value={"accounts": {"other": {"key": key}}})
+        with patch.dict(cli, identities=lambda **kw: {"work": dict(key=key, email="valid@example.org")},
+                        panel_call=check):
+            report = cli["account_presence"](route, {"other": key})
+        check.assert_called_once_with(route, {"op": "inventory"})
+        self.assertEqual(report["accounts"]["other"]["email"], "valid@example.org")
+        self.assertFalse(report["accounts"]["other"]["machines"][0]["ready"])
+
+    def test_conflicting_inventory_status_cannot_show_a_verified_login(self):
+        cli = self.cli["account_presence"].__globals__
+        key = "claude:" + "a" * 64
+        peer = {"accounts": {"work": {"key": key, "issue": "Signed out"}}}
+        with patch.dict(cli, identities=lambda **kw: {}, panel_call=lambda *a: peer):
+            report = cli["account_presence"]({"server": "Mini", "host": "id"}, {"work": key})
+        self.assertFalse(report["accounts"]["work"]["machines"][1]["ready"])
+        self.assertIn("Invalid account inventory", report["rows"][0]["detail"])
+
+    def test_damaged_host_inventory_fails_closed(self):
+        cli = self.cli["account_presence"].__globals__
+        with patch.dict(cli, identities=lambda **kw: {}, panel_call=lambda *a: {"accounts": {"work": 42}}):
+            report = cli["account_presence"]({"server": "Mini", "host": "id"}, {"work": ""})
+        self.assertFalse(any(d["ready"] for d in report["accounts"]["work"]["machines"]))
+        self.assertIn("Invalid account inventory", report["rows"][0]["detail"])
 
     def test_aliases_share_the_latest_reading_and_clock_in_both_pickers(self):
         self.set_logins()
