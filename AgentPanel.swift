@@ -15,6 +15,7 @@ struct Choice: Decodable, Identifiable {
     let updatedAt: TimeInterval?
     let meters: [Meter]?
     let active: Bool?
+    let identity: String?
 }
 
 struct Question: Decodable {
@@ -65,6 +66,7 @@ struct LimitBar: View {
 
 struct Reading: Decodable {
     let name: String
+    let identity: String?
     let meters: [Meter]?
     let age, details: String?
     let updatedAt: TimeInterval?
@@ -280,19 +282,85 @@ struct AccountMatch: Decodable {
     }
 }
 
+struct MachineStatus: Decodable {
+    let host, detail: String
+    let ready: Bool
+}
+
+struct Presence: Decodable {
+    let email: String?
+    let machines: [MachineStatus]
+}
+
+struct MacReport: Decodable {
+    let accounts: [String: Presence]
+    let rows: [AccountMatch]
+}
+
+func groupedAccounts(_ rows: [Choice]) -> [Choice] {
+    var indexes: [String: Int] = [:]
+    var result: [Choice] = []
+    for row in rows {
+        // Only a complete Claude identity includes both the account and its organization.
+        if row.provider == "claude", let key = row.identity,
+           key.range(of: #"\Aclaude:[a-f0-9]{64}\z"#, options: .regularExpression) != nil {
+            if let index = indexes[key] {
+                if row.active == true || (row.id == "default" && result[index].active != true) {
+                    result[index] = row
+                }
+                continue
+            }
+            indexes[key] = result.count
+        }
+        result.append(row)
+    }
+    return result
+}
+
+struct DeviceLine: View {
+    let states: [MachineStatus]?
+    let checking: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let states, !checking {
+                ForEach(Array(states.prefix(2).enumerated()), id: \.offset) { _, state in
+                    HStack(spacing: 4) {
+                        Circle().fill(state.ready ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
+                        Text(state.host).lineLimit(1)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(state.host + ", " + state.detail)
+                    .help(state.host + " · " + state.detail)
+                }
+                if states.count > 2 {
+                    Text("+\(states.count - 2)").help("Open Check Macs to see all hosts")
+                }
+            } else {
+                Text(checking ? "Checking sign-ins…" : "Status unavailable")
+            }
+        }.font(.system(size: 11)).foregroundStyle(.secondary)
+    }
+}
+
 struct MacAccounts: View {
+    @Binding var separateNicknames: Bool
+    let hasAliases: Bool
     let rows: [AccountMatch]
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Accounts across Macs", systemImage: "desktopcomputer").font(.headline)
+                Label("Saved nicknames across Macs", systemImage: "desktopcomputer").font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("Each Mac works independently. Switching across Macs requires the same agent, nickname and signed-in email.")
+            Text("Green means the nickname and login match on that Mac, including the Claude organization. Gray means missing, different or unverified.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if hasAliases {
+                Toggle("Show each saved nickname separately", isOn: $separateNicknames)
+            }
             if rows.isEmpty {
                 Text("No other Rex hosts configured. You can use all accounts on this Mac.")
             } else {
@@ -344,49 +412,74 @@ struct HostReadings: Decodable {
 
 struct Panel: View {
     let question: Question
-    let choices: [Choice]
-    @State private var selected: Int
+    let items: [Choice]
+    let grouped: [Choice]
+    @State private var selectedID: String?
+    @State private var provider: String
+    @State private var separateNicknames = false
     @State private var refreshing = false
     @State private var readings: [String: Reading] = [:]
     @State private var hover: String?
     @State private var comparing = false
-    @State private var matches: [AccountMatch]?
+    @State private var report: MacReport?
     @State private var showingMacs = false
     @State private var showingVersion = false
     @State private var autoUpdate: Bool
     @State private var savingUpdate = false
     @State private var updateError = false
     @State private var inspecting: Choice?
-    var gaps: Int { matches?.filter { !$0.match }.count ?? 0 }
-    var comparisonLabel: String {
-        if comparing { return "Checking…" }
-        if gaps > 0 { return "\(gaps) to check" }
-        if let matches, !matches.isEmpty { return "Accounts match" }
-        return "Check Macs"
-    }
     var accounts: Bool { question.accounts == true }
+    var choices: [Choice] {
+        if !accounts { return items }
+        return (separateNicknames ? items : grouped).filter { $0.provider == nil || $0.provider == provider }
+    }
+    var selected: Int { choices.firstIndex { $0.id == selectedID } ?? 0 }
+
     init(question: Question) {
         self.question = question
         _autoUpdate = State(initialValue: question.autoUpdate == true)
         let rows = question.items.filter { question.accounts != true || !["+", "@refresh"].contains($0.id) }
-        choices = rows
-        _selected = State(initialValue: rows.firstIndex { $0.id == question.selectedID } ?? 0)
+        items = rows
+        grouped = question.accounts == true ? groupedAccounts(rows) : rows
+        _selectedID = State(initialValue: question.selectedID)
+        let agent = rows.first { $0.id == question.selectedID }?.provider ?? rows.first { $0.provider != nil }?.provider
+        _provider = State(initialValue: agent ?? "claude")
     }
 
-    var rowHeight: CGFloat { accounts ? 67 : 60 }
+    var rowHeight: CGFloat { accounts ? 78 : 60 }
+
+    var providerPicker: some View {
+        let rows = separateNicknames ? items : grouped
+        let claude = rows.filter { $0.provider == "claude" }.count
+        let codex = rows.filter { $0.provider == "codex" }.count
+        return Picker("Agent", selection: $provider) {
+            Text("Claude (\(claude))").tag("claude")
+            Text("Codex (\(codex))").tag("codex")
+        }
+        .labelsHidden().pickerStyle(.segmented).frame(width: 174)
+        .onChange(of: provider) { _, value in
+            let rows = choices.filter { $0.provider == value }
+            selectedID = (rows.first { $0.active == true } ?? rows.first)?.id
+            hover = nil
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if accounts {
-                    Text(question.title).font(.system(size: 19, weight: .semibold)).lineLimit(1)
+                    Text(question.route?["server"].map { "Accounts · " + $0 } ?? question.title)
+                        .font(.system(size: 19, weight: .semibold)).lineLimit(1)
+                        .minimumScaleFactor(0.82).truncationMode(.middle).help(question.title)
                     Spacer()
-                    Button {
-                        if matches == nil { compare(show: true) } else { showingMacs = true }
-                    } label: {
-                        Label(comparisonLabel, systemImage: gaps > 0 ? "exclamationmark.triangle.fill" : "desktopcomputer")
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(gaps > 0 ? Color.orange : Color.secondary)
-                    }.buttonStyle(.plain).disabled(comparing).help("Compare signed-in accounts across Macs")
+                    if grouped.contains(where: { $0.provider == "claude" }) && grouped.contains(where: { $0.provider == "codex" }) {
+                        providerPicker
+                    }
+                    Spacer()
+                    Button { showingMacs = true } label: {
+                        Label(comparing ? "Checking…" : "Check Macs", systemImage: "desktopcomputer")
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                    }.buttonStyle(.plain).disabled(comparing).help("Check sign-ins and saved nicknames")
                     Button { refresh(force: true) } label: {
                         Label(refreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
@@ -432,12 +525,12 @@ struct Panel: View {
                                         Color.clear.frame(width: 38, height: 1)
                                     }
                                 }
-                            }.id(index)
+                            }.id(item.id)
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 2)
-                }
-                .onAppear { reader.scrollTo(selected, anchor: .center) }
-                .onChange(of: selected) { _, value in reader.scrollTo(value, anchor: .center) }
+                }.id(provider)
+                .onAppear { reader.scrollTo(choices[selected].id, anchor: .center) }
+                .onChange(of: choices[selected].id) { _, id in reader.scrollTo(id, anchor: .center) }
             }.frame(height: min(CGFloat(choices.count) * (rowHeight + 2) + 4, 390))
             Divider().padding(.top, 7)
             HStack(spacing: 14) {
@@ -485,10 +578,14 @@ struct Panel: View {
                 keyHint("esc", "Close")
             }.padding(.vertical, 11).padding(.horizontal, 21)
         }.frame(width: accounts ? 694 : 656).background(Color(nsColor: .windowBackgroundColor))
-        .sheet(isPresented: $showingMacs) { MacAccounts(rows: matches ?? []) }
+        .sheet(isPresented: $showingMacs) {
+            MacAccounts(separateNicknames: $separateNicknames, hasAliases: grouped.count != items.count,
+                        rows: report?.rows ?? [AccountMatch(host: "Check unavailable", name: "",
+                            detail: "Check Rex and refresh to try again.", match: false)])
+        }
         .sheet(item: $inspecting) { item in TokenBreakdown(account: item) }
         .onAppear {
-            if accounts && question.route != nil { compare(show: false) }
+            if accounts { compare() }
             if question.refreshing == true { refresh(force: false) }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 if showingVersion { return event }
@@ -507,10 +604,14 @@ struct Panel: View {
                 }
                 switch event.keyCode {
                 case 53: finish()
-                case 125: selected = (selected + 1) % choices.count
-                case 126: selected = (selected + choices.count - 1) % choices.count
+                case 125: selectedID = choices[(selected + 1) % choices.count].id
+                case 126: selectedID = choices[(selected + choices.count - 1) % choices.count].id
                 case 36, 76: finish(choices[selected].id)
                 case 123 where !accounts: finish("back")
+                case 123, 124:
+                    let destination = provider == "claude" ? "codex" : "claude"
+                    guard accounts && items.contains(where: { $0.provider == destination }) else { return event }
+                    provider = destination
                 default: return event
                 }
                 hover = nil
@@ -527,16 +628,17 @@ struct Panel: View {
         }.foregroundStyle(.secondary)
     }
 
-    func compare(show: Bool) {
+    func compare() {
         guard !comparing else { return }
         comparing = true
+        var expected: [String: String] = [:]
+        for item in items where item.provider != nil { expected[item.id] = item.identity ?? "" }
+        let request = ["expected": expected, "route": question.route ?? [:]]
         DispatchQueue.global(qos: .userInitiated).async {
-            let results: [AccountMatch]? = panelRequest(["_compare"], question.route ?? [:])
+            let result: MacReport? = panelRequest(["_presence"], request)
             DispatchQueue.main.async {
-                matches = results ?? [AccountMatch(host: "Check unavailable", name: "",
-                    detail: "Check Rex and refresh to try again. You can still switch on one Mac.", match: false)]
+                report = result
                 comparing = false
-                showingMacs = show
             }
         }
     }
@@ -556,7 +658,7 @@ struct Panel: View {
 
     func refresh(force: Bool) {
         refreshing = true
-        if force && matches != nil { compare(show: false) }
+        if force { compare() }
         DispatchQueue.global(qos: .userInitiated).async {
             let results: [Reading]
             if let route = question.route {
@@ -583,12 +685,14 @@ struct Panel: View {
     }
 
     func row(_ item: Choice, _ index: Int) -> some View {
-        let reading = readings[item.id]
+        let reading = readings[item.id].flatMap { $0.identity == item.identity ? $0 : nil }
         let bars = reading.map { $0.meters ?? [] } ?? item.meters ?? []
         let updated = reading == nil ? item.updatedAt : reading?.updatedAt
         let stamp = updated.map(updateTime)
         let stale = updated.map { Date().timeIntervalSince1970 - $0 >= 300 } ?? false
         let age = reading == nil ? item.age : reading?.age
+        let presence = comparing ? nil : report?.accounts[item.id]
+        let subtitle = presence?.email ?? item.subtitle
         let highlighted = index == selected
         let tint: Color
         let icon: String
@@ -613,12 +717,9 @@ struct Panel: View {
                         }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        if accounts, let problem = matches?.first(where: { $0.name == item.id && !$0.match }) {
-                            Text(problem.detail).font(.system(size: 12)).foregroundStyle(.orange)
-                                .lineLimit(2).help(problem.detail)
-                        } else if let subtitle = item.subtitle {
+                        if let subtitle {
                             Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
-                                .lineLimit(2).allowsTightening(true).minimumScaleFactor(0.9)
+                                .lineLimit(accounts ? 1 : 2).allowsTightening(true).minimumScaleFactor(0.9)
                         }
                         if let stamp {
                             HStack(spacing: 3) {
@@ -630,6 +731,9 @@ struct Panel: View {
                         } else if let age {
                             Text(age).font(.caption).foregroundStyle(.secondary)
                         }
+                    }
+                    if accounts && item.provider != nil {
+                        DeviceLine(states: presence?.machines, checking: comparing)
                     }
                 }
                 Spacer(minLength: 2)
@@ -654,7 +758,8 @@ struct Panel: View {
              .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
-        }.help([item.title, item.subtitle, stamp.map { "Last updated at " + $0 },
+        }.help([item.title, subtitle, stamp.map { "Last updated at " + $0 },
+                presence?.machines.map { $0.host + " · " + $0.detail }.joined(separator: "\n"),
                 reading == nil ? (item.details ?? item.detail) : reading?.details].compactMap { $0 }.joined(separator: " · "))
     }
 }
@@ -947,7 +1052,7 @@ if let draft = question.draft {
     host = NSHostingView(rootView: SwitchReview(question: question))
 } else {
     let panel = Panel(question: question)
-    guard !panel.choices.isEmpty else { finish() }
+    guard !panel.items.isEmpty else { finish() }
     host = NSHostingView(rootView: panel)
 }
 window.contentView = host

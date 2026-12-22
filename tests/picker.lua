@@ -166,6 +166,7 @@ local function open(initial, ...)
       assert(row.detail == "5h 70% used")
       if initial.native then assert(row.updatedAt == 1774440000) end
     end
+    if initial.native and row.id == "personal" then assert(row.identity == initial.displayed) end
     if row.active then
       count = count + 1
       assert(row.id == state.profile and row.provider and not row.subtitle:find("Active here"))

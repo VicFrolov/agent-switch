@@ -24,7 +24,7 @@ import termios
 import tty
 import uuid
 
-VERSION = "0.11.8"
+VERSION = "0.11.9"
 ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 HOME = Path.home()
 DEFAULT = HOME / ".claude"
@@ -1899,23 +1899,31 @@ def codex_launch_key(name, env):
     return key
 
 
-def profile_key(name):
+def verified_profile(name):
     if name not in names() + codex_names():
         raise Problem("Profile missing. Add the same nickname on this Mac.")
     if codex(name):
         if any(os.getenv(key) for key in CODEX_PROVIDER_ENV):
             raise Problem("Could not verify Codex with a provider override.")
-        key = account_key(codex_usage(name, identity=True))
+        email = codex_usage(name, identity=True)
+        key = account_key(email)
     else:
-        _, key = claude_identity(name, check_login(name, link=False))
+        email, key = claude_identity(name, check_login(name, link=False))
     if not key:
         raise Problem(f"Could not verify the account. Run cs login {name}.")
-    return key
+    return key, email
 
 
-def identities(accounts=None):
+def profile_key(name):
+    return verified_profile(name)[0]
+
+
+def identities(accounts=None, *, local_display=False):
     def check(name):
         try:
+            if local_display:
+                key, email = verified_profile(name)
+                return {"key": key, "email": clean(email)}
             return {"key": profile_key(name)}
         except SignedOut:
             return {"issue": "Signed out"}
@@ -1928,6 +1936,11 @@ def identities(accounts=None):
         return dict(zip(accounts, pool.map(check, accounts)))
 
 
+def strong_key(name, key):
+    pattern = r"[0-9a-f]{64}" if codex(name) else r"claude:[0-9a-f]{64}"
+    return isinstance(key, str) and bool(re.fullmatch(pattern, key))
+
+
 def compare_accounts(local, remote, label):
     rows = []
     for name in sorted(local.keys() | remote.keys()):
@@ -1937,13 +1950,15 @@ def compare_accounts(local, remote, label):
             if not item:
                 key = (other or {}).get("key")
                 aliases = [n for n, entry in table.items()
-                           if key and entry.get("key") == key and codex(n) == codex(name)]
+                           if strong_key(name, key) and entry.get("key") == key and codex(n) == codex(name)]
                 if aliases:
                     issues.append(f"{mac} · Missing nickname · Same login as {', '.join(aliases)}")
                 else:
                     issues.append(f"{mac} · Missing · cs add {name}")
             elif not item.get("key"):
                 issues.append(f"{mac} · {item.get('issue', 'Unverified')} · cs login {name}")
+            elif not strong_key(name, item["key"]):
+                issues.append(f"{mac} · Incomplete account information · cs login {name}")
         if not issues and left["key"] != right["key"]:
             issues.append("Different logins · Check both accounts before switching across Macs")
         rows.append(dict(name=name, host=label, match=not issues,
@@ -1951,29 +1966,95 @@ def compare_accounts(local, remote, label):
     return rows
 
 
-def compare_macs(route=None):
+def mac_inventories(route):
     if route:
         hosts = [dict(label=route["server"], host=route["host"])]
     else:
         listing = json.loads(rex("hosts", "--json"))
         hosts = [dict(label=h["host"]["label"]) for h in listing.get("hosts", []) if h.get("host", {}).get("label")]
-    if not hosts:
-        return []
-    rows = []
+
+    def read(peer):
+        label = peer["label"]
+        try:
+            if route:
+                accounts = panel_call(route, {"op": "inventory"})
+            else:
+                peer["host"] = json.loads(rex("-S", label, "api", "call", "server.status"))["host_id"]
+                accounts = peer_request(peer, "inventory")
+            inventory = accounts["accounts"]
+            if not isinstance(inventory, dict) or not all(isinstance(v, dict) for v in inventory.values()):
+                raise Problem("Invalid account inventory.")
+            for name, entry in inventory.items():
+                nick = name.removeprefix("codex:")
+                if nick != nickname(nick) or entry.get("issue") not in (None, "Signed out", "Couldn’t verify login"):
+                    raise Problem("Invalid account inventory.")
+                if "issue" in entry and "key" in entry:
+                    raise Problem("Invalid account inventory.")
+            return label, inventory, ""
+        except UNAVAILABLE as error:
+            return label, {}, host_error(error)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(read, hosts))
+
+
+def compare_macs(route=None):
     with ThreadPoolExecutor(max_workers=1) as pool:
         local = pool.submit(identities)
-        for peer in hosts:
-            label = peer["label"]
-            try:
-                if route:
-                    accounts = panel_call(route, {"op": "inventory"})
-                else:
-                    peer["host"] = json.loads(rex("-S", label, "api", "call", "server.status"))["host_id"]
-                    accounts = peer_request(peer, "inventory")
-                rows.extend(compare_accounts(local.result(), accounts["accounts"], label))
-            except UNAVAILABLE as error:
-                rows.append(dict(host=label, name="", match=False, detail=host_error(error)))
+        peers = mac_inventories(route)
+    return compare_inventories(local.result(), peers)
+
+
+def compare_inventories(local, peers):
+    rows = []
+    for label, accounts, error in peers:
+        if error:
+            rows.append(dict(host=label, name="", match=False, detail=error))
+        else:
+            rows.extend(compare_accounts(local, accounts, label))
     return rows
+
+
+def account_presence(route, expected):
+    # Only the viewing Mac resolves emails. Remote inventories contain fingerprints only.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        local = pool.submit(identities, local_display=True)
+        try:
+            peers = mac_inventories(route)
+        except UNAVAILABLE:
+            peers = [("Rex", {}, "Could not list connected Macs.")]
+    here = local.result()
+    devices = [("This Mac", here, ""), *peers]
+    anchor = peers[0][1] if route else here
+    result = {}
+    for name, saved in expected.items():
+        # Never use a later login to label a different destination in an open picker.
+        key = anchor.get(name, {}).get("key") if codex(name) else saved
+        valid = strong_key(name, key)
+        email = None
+        if valid and anchor.get(name, {}).get("key") == key:
+            email = next((item["email"] for nick, item in here.items() if codex(name) == codex(nick)
+                          and item.get("key") == key and item.get("email")), None)
+        statuses = []
+        for host, inventory, error in devices:
+            entry = inventory.get(name)
+            current = (entry or {}).get("key")
+            ready = not error and valid and current == key
+            if error:
+                detail = error
+            elif not entry:
+                detail = "No profile with this nickname"
+            elif not current:
+                detail = entry.get("issue") or "Login not verified"
+            elif not valid or not strong_key(name, current):
+                detail = "Could not verify the account and organization" if not codex(name) else "Login not verified"
+            elif not ready:
+                detail = "Different login or organization"
+            else:
+                detail = "Verified login"
+            statuses.append(dict(host=host, ready=ready, detail=detail))
+        result[name] = dict(email=email, machines=statuses)
+    return dict(accounts=result, rows=compare_inventories(here, peers))
 
 
 def panel_call(route, request):
@@ -2853,6 +2934,9 @@ def main(args):
             name = row["name"]
             account = "Codex · " + name[6:] if codex(name) else "Claude · " + name
             print(" · ".join([row["host"], *([account] if name else []), row["detail"]]))
+    elif args == ["_presence"]:
+        request = json.load(sys.stdin)
+        print(json.dumps(account_presence(request.get("route"), request["expected"])))
     elif args == ["_compare"]:
         print(json.dumps(compare_macs(json.load(sys.stdin))))
     elif args == ["_view"]:

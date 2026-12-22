@@ -137,7 +137,11 @@ Install Agent Switch 0.10 or later on both Macs for the native remote picker. Co
 
 **One Mac can have extra accounts.** For example, a Claude profile named `work` only on the Mini can still resume a Mini chat. To use the same profile on both Macs, run `cs add work` on the laptop and sign in with the same email. A Codex profile named `codex:work` is separate. Existing profiles use `cs login work` or `cs login codex:work`. If you see **Missing nickname · Same login as…**, the account already exists under another name. Check the intended login on each Mac before adding any profile.
 
-- **Check Macs** or `cs --check` compares saved profiles with your configured Rex hosts. A remote panel automatically compares the selected host with your Mac. Click the result to see missing profiles, different logins, sign-in problems and unreachable hosts. Use **Refresh** after signing in.
+The native picker checks sign-ins in the background when you open it or press **⌘R**. From a local pane it checks configured Rex hosts. From a remote pane it checks your Mac and that host. A green dot means the agent, nickname, login and Claude organization match on that Mac. Hover over a gray dot for details. Each Mac still needs its own sign-in.
+
+The sign-in check compares nicknames and account fingerprints. The viewing Mac supplies the email labels. A remote account without a verified local match keeps its email private. This check never copies credentials or chats between Macs.
+
+- **Check Macs** and `cs --check` show each saved nickname, including aliases. Choose **Show each saved nickname separately** to expand the picker until you close it.
 - Single-chat, session and host choices only affect the Mac named in the panel. Review the affected panes before confirming. Adding an account, signing in or deliberately starting another chat opens a split.
 - **Review connected Macs** uses the viewing Mac's host list. Use the same agent, nickname and login on each Mac. For Claude, select the same organization too. A gap in a different profile is fine. Check the affected panes and any skips before confirming. From a shell, preview with `cs --switch work --scope connected --preview`, then omit `--preview` and answer **y** to confirm.
 
@@ -183,7 +187,9 @@ For a terminal or a different Mac, run `cs --breakdown work 7d` on that Mac. Omi
 
 Run `cs login` to choose a Claude profile by number or nickname. Press **+** for a new sign-in or **Enter** to cancel. The interactive zsh wrapper offers the same choice for `claude auth login` when a Claude sign-in or additional profile already exists. To refresh a specific profile directly, run `cs login default` or `cs login work`.
 
-If **Same login as** appears in `cs list` or **⌘⇧A**, both profiles have the same saved email. Run `cs login default --email you@example.com` with the email you want for that profile. Confirm the browser account before authorizing. Claude uses the address as a hint and may reuse a browser session. Agent Switch checks the resulting email and warns on a duplicate or mismatch. Claude may already have saved the returned login. Retry with the intended account if that happens.
+The native **⌘⇧A** picker groups nicknames when the saved Claude account ID, organization ID and email all match. It shows the active nickname first, then prefers `default`. Use **←** or **→** to change agents. The terminal picker and `cs list` still show each nickname.
+
+If **Same login as** appears in `cs list`, both profiles have the same saved login details. Run `cs login default --email you@example.com` with the email you want for that profile. Confirm the browser account before authorizing. Claude uses the address as a hint and may reuse a browser session. Agent Switch checks the resulting email and warns on a duplicate or mismatch. Claude may already have saved the returned login. Retry with the intended account if that happens.
 
 Direct binaries, `command claude`, explicit Claude configuration directories, noninteractive calls and Console logins bypass the chooser. The chooser only handles Claude Code subscription sign-ins. Shared projects and tools stay in place.
 
@@ -233,7 +239,7 @@ A change of destination login or Claude organization stops the switch. Older lau
 - **Claude to Claude** continues the selected conversation in a [new copy](#claude-account-prompts). A blank prompt may start fresh.
 - **Connections** restart with the agent. Local MCP servers can reconnect. OAuth services, workspace trust and account-specific connectors may need approval or sign-in again. Unsent text and running tasks do not transfer.
 - **Claude storage** uses separate sign-in directories. Existing project histories, plans, file history, tasks, skills, commands, agents, rules, plugins, settings, keybindings and CLAUDE.md can be linked back to `~/.claude`. Editing shared files affects both profiles.
-- **Codex storage** uses `~/.codex` for the default and a separate [CODEX_HOME](https://developers.openai.com/codex/config-advanced/) per added profile. Each has its own local chat history, user configuration and login flow. The picker uses profile nicknames. It does not read Codex tokens. Project rules, the working directory, shell environment and machine-level integrations can still be shared.
+- **Codex storage** uses `~/.codex` for the default and a separate [CODEX_HOME](https://developers.openai.com/codex/config-advanced/) per added profile. Each has its own local chat history, user configuration and login flow. The native picker can display the email reported by Codex for a verified login. It does not read Codex tokens. Project rules, the working directory, shell environment and machine-level integrations can still be shared.
 - **Changing agents** starts an independent conversation. The new agent has its own history, model settings and MCP connections. Agent Switch never submits a prompt for you. Use the original profile's resume picker when you come back.
 
 ## Troubleshooting
