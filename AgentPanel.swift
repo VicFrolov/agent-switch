@@ -40,8 +40,8 @@ func finish(_ id: String = "", selected: [String]? = nil) -> Never {
 }
 
 struct LimitBar: View {
-    static let resetWidth: CGFloat = 140
-    private let barWidth: CGFloat = 72
+    static let resetWidth: CGFloat = 148
+    private let barWidth: CGFloat = 68
     let meter: Meter
     var color: Color {
         if meter.percent >= 95 { return .red }
@@ -50,16 +50,16 @@ struct LimitBar: View {
     }
     var body: some View {
         HStack(spacing: 9) {
-            Text(meter.window).frame(minWidth: 18, alignment: .trailing)
+            Text(meter.window).monospacedDigit().lineLimit(1).frame(minWidth: 24, alignment: .trailing)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.18)).frame(width: barWidth)
                 Capsule().fill(color).frame(width: barWidth * min(100, max(0, meter.percent)) / 100)
             }.frame(height: 6)
             Text(meter.percent.formatted(.number.precision(.fractionLength(0...1))) + "%")
-                .fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+                .fontWeight(.semibold).monospacedDigit().lineLimit(1)
                 .frame(width: 46, alignment: .trailing)
             Text(meter.reset).foregroundStyle(.secondary).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.9).frame(width: Self.resetWidth, alignment: .trailing)
+                .lineLimit(1).frame(width: Self.resetWidth, alignment: .trailing)
         }.font(.system(size: 13))
     }
 }
@@ -324,11 +324,12 @@ struct DeviceLine: View {
     var body: some View {
         HStack(spacing: 10) {
             if let states, !checking {
-                ForEach(Array(states.prefix(2).enumerated()), id: \.offset) { _, state in
+                ForEach(Array(states.prefix(2).enumerated()), id: \.offset) { index, state in
                     HStack(spacing: 4) {
                         Circle().fill(state.ready ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
-                        Text(state.host).lineLimit(1)
+                        Text(state.host).lineLimit(1).truncationMode(.middle)
                     }
+                    .fixedSize(horizontal: index == 0, vertical: true)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(state.host + ", " + state.detail)
                     .help(state.host + " · " + state.detail)
@@ -339,7 +340,7 @@ struct DeviceLine: View {
             } else {
                 Text(checking ? "Checking sign-ins…" : "Status unavailable")
             }
-        }.font(.system(size: 11)).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -429,9 +430,12 @@ struct Panel: View {
     @State private var updateError = false
     @State private var inspecting: Choice?
     var accounts: Bool { question.accounts == true }
+    var accountItems: [Choice] { separateNicknames ? items : grouped }
+    var claudeCount: Int { accountItems.filter { $0.provider == "claude" }.count }
+    var codexCount: Int { accountItems.filter { $0.provider == "codex" }.count }
     var choices: [Choice] {
         if !accounts { return items }
-        return (separateNicknames ? items : grouped).filter { $0.provider == nil || $0.provider == provider }
+        return accountItems.filter { $0.provider == nil || $0.provider == provider }
     }
     var selected: Int { choices.firstIndex { $0.id == selectedID } ?? 0 }
 
@@ -448,15 +452,18 @@ struct Panel: View {
 
     var rowHeight: CGFloat { accounts ? 78 : 60 }
 
+    var listHeight: CGFloat {
+        // Reserve the taller tab, including actions shared by both tabs.
+        let count = accounts ? accountItems.count - min(claudeCount, codexCount) : items.count
+        return min(CGFloat(count) * (rowHeight + 2) + 4, 390)
+    }
+
     var providerPicker: some View {
-        let rows = separateNicknames ? items : grouped
-        let claude = rows.filter { $0.provider == "claude" }.count
-        let codex = rows.filter { $0.provider == "codex" }.count
-        return Picker("Agent", selection: $provider) {
-            Text("Claude (\(claude))").tag("claude")
-            Text("Codex (\(codex))").tag("codex")
+        Picker("Agent", selection: $provider) {
+            Text("Claude (\(claudeCount))").tag("claude")
+            Text("Codex (\(codexCount))").tag("codex")
         }
-        .labelsHidden().pickerStyle(.segmented).frame(width: 174)
+        .labelsHidden().pickerStyle(.segmented).controlSize(.regular).frame(width: 184)
         .onChange(of: provider) { _, value in
             let rows = choices.filter { $0.provider == value }
             selectedID = (rows.first { $0.active == true } ?? rows.first)?.id
@@ -464,28 +471,41 @@ struct Panel: View {
         }
     }
 
+    func toolbarLabel(_ title: String, icon: String, busy: Bool) -> some View {
+        HStack(spacing: 6) {
+            ZStack {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: icon)
+                }
+            }.frame(width: 16, height: 16)
+            Text(title)
+        }.font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+         .accessibilityElement(children: .ignore).accessibilityLabel(title)
+         .accessibilityValue(busy ? "In progress" : "")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if accounts {
                     Text(question.route?["server"].map { "Accounts · " + $0 } ?? question.title)
-                        .font(.system(size: 19, weight: .semibold)).lineLimit(1)
-                        .minimumScaleFactor(0.82).truncationMode(.middle).help(question.title)
-                    Spacer()
-                    if grouped.contains(where: { $0.provider == "claude" }) && grouped.contains(where: { $0.provider == "codex" }) {
+                        .font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                        .truncationMode(.middle).help(question.title)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    if claudeCount > 0 && codexCount > 0 {
                         providerPicker
                     }
-                    Spacer()
-                    Button { showingMacs = true } label: {
-                        Label(comparing ? "Checking…" : "Check Macs", systemImage: "desktopcomputer")
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                    }.buttonStyle(.plain).disabled(comparing).help("Check sign-ins and saved nicknames")
-                    Button { refresh(force: true) } label: {
-                        Label(refreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain).disabled(refreshing).keyboardShortcut("r", modifiers: [.command])
-                    .help("Refresh account usage")
+                    HStack(spacing: 14) {
+                        Button { showingMacs = true } label: {
+                            toolbarLabel("Check Macs", icon: "desktopcomputer", busy: comparing)
+                        }.disabled(comparing).help("Check sign-ins and saved nicknames")
+                        Button { refresh(force: true) } label: {
+                            toolbarLabel("Refresh", icon: "arrow.clockwise", busy: refreshing)
+                        }.disabled(refreshing).keyboardShortcut("r", modifiers: [.command])
+                         .help("Refresh account usage")
+                    }.buttonStyle(.plain).frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
                 } else {
                     Button { finish("back") } label: {
                         Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
@@ -499,11 +519,11 @@ struct Panel: View {
                 }
             }.padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 12)
             if accounts {
-                HStack {
+                HStack(spacing: 9) {
                     Text("ACCOUNT")
                     Spacer()
                     Text("LIMIT USED")
-                    Text("RESETS").frame(width: LimitBar.resetWidth + 5, alignment: .trailing)
+                    Text("RESETS").frame(width: LimitBar.resetWidth, alignment: .trailing)
                 }
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundStyle(.secondary)
                 .padding(.leading, 23).padding(.trailing, 61).padding(.bottom, 4)
@@ -531,7 +551,7 @@ struct Panel: View {
                 }.id(provider)
                 .onAppear { reader.scrollTo(choices[selected].id, anchor: .center) }
                 .onChange(of: choices[selected].id) { _, id in reader.scrollTo(id, anchor: .center) }
-            }.frame(height: min(CGFloat(choices.count) * (rowHeight + 2) + 4, 390))
+            }.frame(height: listHeight)
             Divider().padding(.top, 7)
             HStack(spacing: 14) {
                 if accounts {
@@ -676,19 +696,34 @@ struct Panel: View {
         }
     }
 
-    func updateTime(_ timestamp: TimeInterval) -> String {
+    func updateTime(_ timestamp: TimeInterval, compact: Bool = false) -> String {
         let date = Date(timeIntervalSince1970: timestamp)
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = Calendar.current.isDateInToday(date) ? "h:mm a" : "MMM d, h:mm a"
+        format.dateFormat = "h:mm a"
+        if !Calendar.current.isDateInToday(date) {
+            format.dateFormat = compact ? "MMM d" : "MMM d, h:mm a"
+        }
         return format.string(from: date)
+    }
+
+    func statusLine(_ presence: Presence?, stamp: String, stale: Bool, compact: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            DeviceLine(states: presence?.machines, checking: comparing)
+            HStack(spacing: 4) {
+                Image(systemName: stale ? "clock.badge.exclamationmark" : "clock")
+                Text(compact ?? stamp).monospacedDigit()
+            }.fixedSize().accessibilityElement(children: .ignore)
+             .accessibilityLabel("Usage last updated at " + stamp)
+             .help("Usage last updated at " + stamp)
+        }
     }
 
     func row(_ item: Choice, _ index: Int) -> some View {
         let reading = readings[item.id].flatMap { $0.identity == item.identity ? $0 : nil }
         let bars = reading.map { $0.meters ?? [] } ?? item.meters ?? []
         let updated = reading == nil ? item.updatedAt : reading?.updatedAt
-        let stamp = updated.map(updateTime)
+        let stamp = updated.map { updateTime($0) }
         let stale = updated.map { Date().timeIntervalSince1970 - $0 >= 300 } ?? false
         let age = reading == nil ? item.age : reading?.age
         let presence = comparing ? nil : report?.accounts[item.id]
@@ -716,24 +751,24 @@ struct Panel: View {
                                 .fixedSize()
                         }
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        if let subtitle {
-                            Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
-                                .lineLimit(accounts ? 1 : 2).allowsTightening(true).minimumScaleFactor(0.9)
-                        }
-                        if let stamp {
-                            HStack(spacing: 3) {
-                                Image(systemName: stale ? "clock.badge.exclamationmark" : "clock")
-                                Text(stamp).monospacedDigit()
-                            }.font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize()
-                             .accessibilityElement(children: .ignore)
-                             .accessibilityLabel("Last updated at " + stamp)
-                        } else if let age {
-                            Text(age).font(.caption).foregroundStyle(.secondary)
-                        }
+                    if let subtitle {
+                        Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+                            .lineLimit(accounts ? 1 : 2).truncationMode(accounts ? .middle : .tail)
                     }
                     if accounts && item.provider != nil {
-                        DeviceLine(states: presence?.machines, checking: comparing)
+                        Group {
+                            if let stamp, let updated {
+                                ViewThatFits(in: .horizontal) {
+                                    statusLine(presence, stamp: stamp, stale: stale).fixedSize()
+                                    statusLine(presence, stamp: stamp, stale: stale, compact: updateTime(updated, compact: true))
+                                }
+                            } else {
+                                HStack(spacing: 12) {
+                                    DeviceLine(states: presence?.machines, checking: comparing)
+                                    if let age { Text(age).lineLimit(1) }
+                                }
+                            }
+                        }.font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 2)
@@ -743,7 +778,8 @@ struct Panel: View {
                     }.fixedSize()
                 } else if accounts && item.provider != nil {
                     Text(refreshing ? "Checking usage…" : "No reading yet")
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .font(.system(size: 13)).foregroundStyle(.secondary).fixedSize()
+                        .padding(.trailing, LimitBar.resetWidth + 9)
                 } else if let detail = item.detail {
                     Text(detail)
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
