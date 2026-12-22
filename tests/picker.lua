@@ -144,7 +144,8 @@ local stub = {
     input = function() return "Team" end,
   },
 }
-local file = {read = function() return "/test/rex" end, close = function() end}
+local recordedRex = "/test/rex"
+local file = {read = function() return recordedRex end, close = function() end}
 local installed = false
 setfenv(accounts, setmetatable({rex = stub, io = {open = function(path)
   if installed or not path:find("AgentPanel", 1, true) then return file end
@@ -452,3 +453,8 @@ assert(#detached == 8)
 local remoteTarget = rex.json.decode(detached[#detached]).agent_switch
 assert(remoteTarget.server == "host" and remoteTarget.block_id == here and remoteTarget.session_id == "session")
 assert(not pcall(action, {session_id = "session"}))
+
+recordedRex = "bin/rex"
+detached = nil
+local started, pathError = pcall(action, target)
+assert(not started and not detached and pathError:find("restore the Rex path"))

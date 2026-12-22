@@ -1714,6 +1714,20 @@ BATCH = ROOT / "switch.json"
 UNAVAILABLE = (Problem, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
 
 
+def recorded_rex():
+    # Background actions can have a short PATH and run in an arbitrary project directory.
+    record = HOME / ".config/claude-switch/.rex-path"
+    try:
+        if record.is_symlink() or not record.is_file():
+            return None
+        binary = Path(record.read_text().rstrip("\r\n"))
+        if binary.is_absolute() and binary.name == "rex" and binary.is_file() and os.access(binary, os.X_OK):
+            return binary
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def rex(*args, timeout=None):
     if timeout is None:
         timeout = 10 if args[0] == "-S" else 2
@@ -1721,13 +1735,7 @@ def rex(*args, timeout=None):
     if not binary and os.getenv("REX_BIN_DIR"):
         binary = Path(os.environ["REX_BIN_DIR"]) / "rex"
     if not binary:
-        # Rex background actions run with a short PATH. Use the path the installer recorded.
-        try:
-            recorded = Path((HOME / ".config/claude-switch/.rex-path").read_text().strip())
-        except OSError:
-            recorded = None
-        if recorded and recorded.is_file() and os.access(recorded, os.X_OK):
-            binary = recorded
+        binary = recorded_rex()
     if not binary:
         binary = HOME / "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
         if not binary.is_file():
@@ -2749,11 +2757,10 @@ def update_install(automatic=False):
     if not (config / "rex/accounts.lua").is_file():
         options.append("--no-rex")
     elif not shutil.which("rex"):
-        executable = config / "claude-switch/.rex-path"
-        if executable.is_file():
-            os.environ["PATH"] = str(Path(executable.read_text().strip()).parent) + os.pathsep + os.environ.get("PATH", "")
-        if not shutil.which("rex"):
+        executable = recorded_rex()
+        if not executable or os.pathsep in str(executable.parent):
             raise Problem("Open a shell with Rex on PATH to update the picker too.")
+        os.environ["PATH"] = os.environ.get("PATH", os.defpath) + os.pathsep + str(executable.parent)
     with tempfile.TemporaryDirectory(prefix="agent-switch-") as tmp:
         checkout = Path(tmp) / "repo"
         clone = subprocess.run(["git", "clone", "--quiet", "--no-checkout", "--depth", "1", "--branch", "main",

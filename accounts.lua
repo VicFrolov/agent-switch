@@ -7,7 +7,8 @@ local function rex_binary()
   local path = assert(io.open(os.getenv("HOME") .. "/.config/claude-switch/.rex-path", "r"))
   local binary = path:read("*l")
   path:close()
-  return assert(binary, "Run cs update to restore the Rex path.")
+  assert(binary and binary:sub(1, 1) == "/" and binary:sub(-4) == "/rex", "Run cs update to restore the Rex path.")
+  return binary
 end
 
 local function process(id)

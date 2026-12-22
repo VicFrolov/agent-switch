@@ -274,6 +274,11 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(list(target.iterdir()), [])
         self.assertFalse((self.bin / "cs").is_symlink())
 
+    def test_rex_path_is_absolute_even_for_relative_path_entries(self):
+        self.env["PATH"] = os.path.relpath(self.bin, INSTALL.parent) + os.pathsep + self.env["PATH"]
+        self.run_install()
+        self.assertEqual((self.home / ".config/claude-switch/.rex-path").read_text(), str(self.bin / "rex"))
+
     def test_repeat_install_and_uninstall_preserve_config_and_logins(self):
         self.run_install()
         self.run_install()
