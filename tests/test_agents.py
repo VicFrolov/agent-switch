@@ -128,6 +128,39 @@ class AgentTests(unittest.TestCase):
         (self.home / ".local/bin/claude").write_text(PROVIDER.replace(
             '"loggedIn": True', '"loggedIn": True, "email": "work@example.org", "orgId": "org-1"'))
 
+    def test_mcp_servers_carry_over_once(self):
+        self.setup_work_login()
+        default = self.home / ".claude.json"
+        config = self.home / ".local/state/claude-switch/profiles/work/.claude.json"
+        account = json.loads(config.read_text())["oauthAccount"]
+        def launch(count):
+            self.launch("work")
+            self.wait_profile("work", count)
+            self.close()
+            saved = json.loads(config.read_text())
+            self.assertEqual(saved["oauthAccount"], account)
+            return saved
+        default.write_text(json.dumps(dict(oauthAccount={"emailAddress": "home@example.org"},
+                                           mcpServers={"one": {"command": "a"}, "two": {"command": "b"}})))
+        saved = json.loads(config.read_text())
+        saved["mcpServers"] = {"two": {"command": "own"}}
+        config.write_text(json.dumps(saved))
+        lock = config.with_name(".claude.json.lock")
+        lock.mkdir()
+        self.assertEqual(launch(1)["mcpServers"], {"two": {"command": "own"}})
+        lock.rmdir()
+        saved = launch(2)
+        self.assertEqual(saved["mcpServers"], {"one": {"command": "a"}, "two": {"command": "own"}})
+        self.assertFalse(lock.exists())
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        # A server removed from this profile stays removed. A new default server still arrives.
+        del saved["mcpServers"]["one"]
+        config.write_text(json.dumps(saved))
+        shared = json.loads(default.read_text())
+        shared["mcpServers"]["three"] = {"command": "c"}
+        default.write_text(json.dumps(shared))
+        self.assertEqual(launch(3)["mcpServers"], {"two": {"command": "own"}, "three": {"command": "c"}})
+
     def test_two_macs_preview_then_resume_each_local_chat(self):
         remote = AgentTests()
         remote.setUp()

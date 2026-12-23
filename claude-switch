@@ -245,6 +245,32 @@ def duplicate_logins():
             for group in by_identity.values() if len(group) > 1 for name in group}
 
 
+def share_mcp_servers(path):
+    # User MCP servers live in the account file, so copy only those entries, once each.
+    servers = read_json(HOME / ".claude.json").get("mcpServers")
+    config, marker = path / ".claude.json", path / ".shared-mcp.json"
+    shared = read_json(marker).get("servers")
+    shared = shared if isinstance(shared, list) else []
+    if not isinstance(servers, dict) or not set(servers) - set(shared) or not read_json(config):
+        return
+    lock = path / ".claude.json.lock"  # Claude Code's own config lock.
+    try:
+        lock.mkdir()
+    except OSError:
+        return  # Claude is writing. Retry on the next launch.
+    try:
+        account = read_json(config)
+        current = account.get("mcpServers") or {}
+        if not account or not isinstance(current, dict):
+            return
+        added = {key: value for key, value in servers.items() if key not in current and key not in shared}
+        if added:
+            write_json(config, {**account, "mcpServers": {**current, **added}})
+        write_json(marker, {"servers": sorted(set(shared) | set(servers))})
+    finally:
+        lock.rmdir()
+
+
 def environment(name, *, link=True):
     path = folder(name)
     if name not in names():
@@ -266,6 +292,7 @@ def environment(name, *, link=True):
                 dst.symlink_to(src)
         if not (path / "projects").samefile(DEFAULT / "projects"):
             raise Problem(f"Shared projects link missing for {name}. Check {path}.")
+        share_mcp_servers(path)
     return env
 
 
@@ -322,7 +349,7 @@ def login(name, new, options=(), *, replace=False):
         if name == "default":
             raise Problem("The default account is already registered.")
         path.mkdir(mode=0o700)
-        print("Profiles share local project history, settings, skills and plugins.")
+        print("Profiles share local project history, settings, skills, plugins and MCP servers.")
         print("Only add accounts you trust with this workspace.")
     print(f"Sign in to {name} in Claude's browser window.", flush=True)
     if subprocess.call([CLAUDE, "auth", "login", *args], env=environment(name)):
